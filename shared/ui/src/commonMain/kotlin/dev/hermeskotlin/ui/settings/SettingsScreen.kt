@@ -123,6 +123,9 @@ import com.composables.icons.lucide.LayoutGrid
 import com.composables.icons.lucide.Languages
 import androidx.compose.runtime.saveable.rememberSaveable
 import dev.hermeskotlin.ui.LanguagePageReturn
+import dev.hermeskotlin.ui.LocalReleasesRepo
+import dev.hermeskotlin.ui.permissions.PermissionsSettingsBody
+import dev.hermeskotlin.ui.permissions.rememberAppPermissions
 import dev.hermeskotlin.ui.rememberLanguageChoice
 import com.composables.icons.lucide.Lightbulb
 import com.composables.icons.lucide.Lock
@@ -131,7 +134,6 @@ import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.MessageCircle
 import com.composables.icons.lucide.MessageSquarePlus
 import com.composables.icons.lucide.Folder
-import com.composables.icons.lucide.MessagesSquare
 import com.composables.icons.lucide.Moon
 import com.composables.icons.lucide.Phone
 import com.composables.icons.lucide.RefreshCw
@@ -782,6 +784,7 @@ internal fun SettingsView(
                     }
                 }
 
+                val appPermissions = if (!isDesktop) rememberAppPermissions() else null
                 Section(stringResource(Res.string.settings_section_notifications)) {
                     var installAsked by remember { mutableStateOf(false) }
                     PluginInstallDialog(
@@ -791,13 +794,21 @@ internal fun SettingsView(
                         onDismiss = { installAsked = false },
                     ) {
                         installAsked = false
+                        if (appPermissions != null && !appPermissions.snapshot.postNotifications) {
+                            appPermissions.requestNotifications()
+                        }
                         onPushAnywhere(true)
                     }
                     SwitchRow(
                         title = stringResource(Res.string.settings_notify_requests),
                         detail = if (isDesktop) stringResource(Res.string.settings_notify_requests_desktop_detail) else stringResource(Res.string.settings_notify_requests_detail),
                         checked = settings.notifyRequests,
-                        onCheckedChange = { on -> onUpdate { it.copy(notifyRequests = on) } },
+                        onCheckedChange = { on ->
+                            if (on && appPermissions != null && !appPermissions.snapshot.postNotifications) {
+                                appPermissions.requestNotifications()
+                            }
+                            onUpdate { it.copy(notifyRequests = on) }
+                        },
                         icon = Lucide.ShieldAlert,
                     )
                     Divider()
@@ -805,7 +816,12 @@ internal fun SettingsView(
                         title = stringResource(Res.string.settings_notify_replies),
                         detail = if (isDesktop) stringResource(Res.string.settings_notify_replies_desktop_detail) else stringResource(Res.string.settings_notify_replies_detail),
                         checked = settings.notifyReplies,
-                        onCheckedChange = { on -> onUpdate { it.copy(notifyReplies = on) } },
+                        onCheckedChange = { on ->
+                            if (on && appPermissions != null && !appPermissions.snapshot.postNotifications) {
+                                appPermissions.requestNotifications()
+                            }
+                            onUpdate { it.copy(notifyReplies = on) }
+                        },
                         icon = Lucide.MessageCircle,
                     )
                     Divider()
@@ -904,9 +920,19 @@ internal fun SettingsView(
                                 null -> stringResource(Res.string.settings_push_test)
                             },
                             Lucide.Send,
-                            onPushTest,
+                            onClick = {
+                                if (appPermissions != null && !appPermissions.snapshot.postNotifications) {
+                                    appPermissions.requestNotifications()
+                                }
+                                onPushTest()
+                            },
                         )
                     }
+                }
+
+                // Core Android permissions center (notifications, notification access, storage/media, exact alarm, battery).
+                if (appPermissions != null) Section(stringResource(Res.string.settings_section_permissions)) {
+                    PermissionsSettingsBody(appPermissions)
                 }
 
                 // Phone tools.
@@ -944,15 +970,17 @@ internal fun SettingsView(
 
                 Section(stringResource(Res.string.settings_section_about)) {
                     InfoRow(stringResource(Res.string.settings_app_version), LocalAppVersion.current ?: stringResource(Res.string.common_unknown))
-                    Divider()
-                    SwitchRow(
-                        title = stringResource(Res.string.settings_check_updates),
-                        detail = stringResource(Res.string.settings_check_updates_detail),
-                        checked = settings.checkForUpdates,
-                        onCheckedChange = { on -> onUpdate { it.copy(checkForUpdates = on) } },
-                        icon = Lucide.RefreshCw,
-                    )
-                    if (settingShown(stringResource(Res.string.settings_check_updates))) UpdateBanner(Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
+                    if (!LocalReleasesRepo.current.isNullOrBlank()) {
+                        Divider()
+                        SwitchRow(
+                            title = stringResource(Res.string.settings_check_updates),
+                            detail = stringResource(Res.string.settings_check_updates_detail),
+                            checked = settings.checkForUpdates,
+                            onCheckedChange = { on -> onUpdate { it.copy(checkForUpdates = on) } },
+                            icon = Lucide.RefreshCw,
+                        )
+                        if (settingShown(stringResource(Res.string.settings_check_updates))) UpdateBanner(Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
+                    }
                     Divider()
                     InfoRow(
                         stringResource(Res.string.settings_gateway),
@@ -962,10 +990,10 @@ internal fun SettingsView(
                     Divider()
                     val uriHandler = LocalUriHandler.current
                     NavRow(
-                        title = stringResource(Res.string.settings_join_discord),
-                        detail = stringResource(Res.string.settings_join_discord_detail),
-                        icon = Lucide.MessagesSquare,
-                        onClick = { uriHandler.openUri(DISCORD_INVITE) },
+                        title = stringResource(Res.string.settings_attribution_title),
+                        detail = stringResource(Res.string.settings_attribution_detail),
+                        icon = Lucide.Globe,
+                        onClick = { uriHandler.openUri(HERMES_TWIN_REPO) },
                     )
                 }
             } }
@@ -993,8 +1021,8 @@ internal fun SettingsView(
     }
 }
 
-/** The Kyllene community server; the invite never expires. */
-private const val DISCORD_INVITE = "https://discord.gg/wCtyvQ3KcM"
+/** Project repository and MIT upstream attribution notice. */
+private const val HERMES_TWIN_REPO = "https://github.com/xiaoran7/hermes-twin"
 
 /** The sidebar page each side of the Chats / Bots switch is, for its name and icon. */
 private val SidebarMode.page: SidebarPage

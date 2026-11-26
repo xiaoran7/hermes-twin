@@ -72,7 +72,9 @@ class HeraldActivity : FragmentActivity() {
     private val appScope: CoroutineScope by inject()
     private val bots: BotNotifier by inject()
     private val notifications: ChatNotifications by inject()
-    private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    private val runtimePermissionsLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) {}
 
     private val app get() = application as HermesApplication
     private val appLock get() = app.appLock
@@ -95,7 +97,7 @@ class HeraldActivity : FragmentActivity() {
         lockGate.hideFromRecents(lockOn)
         promptOnResume = appLock.locked.value
         followAppLockSetting()
-        askForNotificationsOnFirstTurn()
+        askEssentialRuntimePermissionsOnLaunch()
         if (savedInstanceState == null) handleIntent(intent)
         val browser = InAppBrowser(this) { windowPrefs.getBoolean(KEY_DARK, false) }
         askPhoneQuestionsInApp()
@@ -262,22 +264,42 @@ class HeraldActivity : FragmentActivity() {
         enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
     }
 
-    /** Asked once, when the first turn starts: that is when "tell me when it's done" makes sense. */
-    @OptIn(ExperimentalCoroutinesApi::class)
-    private fun askForNotificationsOnFirstTurn() {
-        if (Build.VERSION.SDK_INT < 33 || windowPrefs.getBoolean(KEY_ASKED_NOTIFICATIONS, false)) return
-        val permission = Manifest.permission.POST_NOTIFICATIONS
-        if (ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED) return
-        lifecycleScope.launch {
-            host.session.flatMapLatest { it?.state ?: emptyFlow() }.first { it.running }
-            windowPrefs.edit { putBoolean(KEY_ASKED_NOTIFICATIONS, true) }
-            notificationPermission.launch(permission)
+    /**
+     * Proactively requests core runtime permissions (system notifications + media/storage) on first launch
+     * instead of waiting until a chat turn runs, so ntfy push notifications and attachments work out of the box.
+     */
+    private fun askEssentialRuntimePermissionsOnLaunch() {
+        if (windowPrefs.getBoolean(KEY_ASKED_ESSENTIAL_PERMS, false)) return
+        val missing = buildList {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                ContextCompat.checkSelfPermission(this@HeraldActivity, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            ) {
+                add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+            val storagePerms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                listOf(
+                    Manifest.permission.READ_MEDIA_IMAGES,
+                    Manifest.permission.READ_MEDIA_VIDEO,
+                    Manifest.permission.READ_MEDIA_AUDIO,
+                )
+            } else {
+                listOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+            }
+            storagePerms.forEach { perm ->
+                if (ContextCompat.checkSelfPermission(this@HeraldActivity, perm) != PackageManager.PERMISSION_GRANTED) {
+                    add(perm)
+                }
+            }
+        }
+        windowPrefs.edit { putBoolean(KEY_ASKED_ESSENTIAL_PERMS, true) }
+        if (missing.isNotEmpty()) {
+            runtimePermissionsLauncher.launch(missing.toTypedArray())
         }
     }
 
     private companion object {
         const val KEY_DARK = "dark"
-        const val KEY_ASKED_NOTIFICATIONS = "asked_notifications"
+        const val KEY_ASKED_ESSENTIAL_PERMS = "asked_essential_permissions_v1"
         const val KEY_APP_LOCK = "app_lock"
     }
 }

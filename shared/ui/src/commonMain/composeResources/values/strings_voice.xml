@@ -56,12 +56,12 @@
     <string name="voice_said_unreachable">Sorry, I couldn’t reach Hermes for that request.</string>
     <string name="watch_call_target_changed">Default Call Target changed. Tap Call again.</string>
     <string name="watch_call_not_live">Live voice isn’t set up on your gateway any more. Tap to ask one question at a time.</string>
-    <string name="watch_call_lost">Kyllene on your phone lost the call.</string>
+    <string name="watch_call_lost">Hermes Twin on your phone lost the call.</string>
     <!-- Why a call from the watch couldn't start, shown on the watch's call screen -->
-    <string name="watch_call_signed_out">Sign in to Kyllene on your phone first.</string>
+    <string name="watch_call_signed_out">Sign in to Hermes Twin on your phone first.</string>
     <string name="watch_call_on_another_call">You’re already on a call with Hermes. Hang up there first.</string>
     <string name="watch_call_conversation_changed">Conversation changed. Choose it again on your watch.</string>
-    <string name="watch_call_unreachable">Kyllene can’t reach your gateway right now.</string>
+    <string name="watch_call_unreachable">Hermes Twin can’t reach your gateway right now.</string>
     <string name="watch_call_bot_unavailable">This bot is no longer available. Choose another conversation.</string>
     <string name="watch_call_bot_chat_failed">Couldn’t open the bot’s conversation.</string>
     <string name="watch_call_target_invalid">Invalid Default Call Target. Choose it again on your phone.</string>
@@ -71,7 +71,7 @@
     <string name="watch_call_target_unreached">Couldn’t reach Default Call Target. Try again.</string>
     <string name="watch_call_target_failed">Couldn’t open Default Call Target.</string>
     <string name="voice_said_questions_in_chat">Hermes has a few questions for you. They’re waiting in the chat.</string>
-    <string name="call_title">Kyllene call</string>
+    <string name="call_title">Hermes Twin call</string>
     <string name="call_answer">Answer</string>
     <string name="call_decline">Decline</string>
     <string name="call_reason_approval">Needs your approval</string>

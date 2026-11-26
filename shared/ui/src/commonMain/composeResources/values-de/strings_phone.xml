@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="phone_intro">Lass den Agenten dieses Telefon nutzen: ablesen, wie es ihm geht, oder etwas darauf tun. Jedes Tool ist aus, bis du es einschaltest, und alles, was das Telefon ändert, fragt dich vorher: in Kyllene, solange es offen ist, sonst per Benachrichtigung. Ein Tool, das du ausschaltest, wird dem Agenten sofort entzogen.</string>
+    <string name="phone_intro">Lass den Agenten dieses Telefon nutzen: ablesen, wie es ihm geht, oder etwas darauf tun. Jedes Tool ist aus, bis du es einschaltest, und alles, was das Telefon ändert, fragt dich vorher: in Hermes Twin, solange es offen ist, sonst per Benachrichtigung. Ein Tool, das du ausschaltest, wird dem Agenten sofort entzogen.</string>
     <string name="phone_install_what">Es bietet dem Agenten die Tools an, die du hier einschaltest, und leitet ihre Aufrufe an dieses Telefon weiter.</string>
     <string name="phone_let_agent">Agenten dieses Telefon nutzen lassen</string>
     <string name="phone_set_up">Auf dem Gateway einrichten</string>
@@ -28,12 +28,12 @@
     <string name="phone_rings_talk_title">Beim Annehmen sprechen</string>
     <string name="phone_rings_talk_detail">Beim Annehmen ist Hermes in der Leitung: Er fragt in eigenen Worten, du antwortest per Stimme und kannst weiterreden. Aus öffnet Annehmen stattdessen den Chat.</string>
     <string name="phone_watch_rings_title">Auch auf der Uhr klingeln</string>
-    <string name="phone_watch_rings_detail">Kyllene auf deiner Uhr klingelt mit. Auf einer Wear-OS-Uhr startet Annehmen einen Anruf von der Uhr, wenn dein Gateway live spricht. Auf einer Pebble zeigt Annehmen die Frage dort, wenn Auf der Pebble antworten an ist; sonst antworte auf dem Telefon.</string>
+    <string name="phone_watch_rings_detail">Hermes Twin auf deiner Uhr klingelt mit. Auf einer Wear-OS-Uhr startet Annehmen einen Anruf von der Uhr, wenn dein Gateway live spricht. Auf einer Pebble zeigt Annehmen die Frage dort, wenn Auf der Pebble antworten an ist; sonst antworte auf dem Telefon.</string>
     <string name="phone_quiet_title">Ruhezeiten</string>
     <string name="phone_quiet_empty">Sie beginnen und enden um %1$s, also ist noch nichts ruhig: Wähle eine andere Zeit.</string>
     <string name="phone_quiet_window">Von %1$s bis %2$s klingelt nichts.</string>
     <string name="phone_quiet_off">Zwischen den gewählten Zeiten klingelt nichts.</string>
-    <string name="phone_quiet_detail">%1$s Der Agent soll dich anders erreichen; Freigaben und Fragen kommen als Benachrichtigungen. „Bitte nicht stören“ macht sie ebenfalls stumm, außer du lässt Kyllene es unterbrechen. Ein zweiter Anruf aus einem Chat innerhalb von 15 Minuten kommt durch, wie ein wiederholter Anrufer.</string>
+    <string name="phone_quiet_detail">%1$s Der Agent soll dich anders erreichen; Freigaben und Fragen kommen als Benachrichtigungen. „Bitte nicht stören“ macht sie ebenfalls stumm, außer du lässt Hermes Twin es unterbrechen. Ein zweiter Anruf aus einem Chat innerhalb von 15 Minuten kommt durch, wie ein wiederholter Anrufer.</string>
     <string name="phone_quiet_starts">Beginn</string>
     <string name="phone_quiet_ends">Ende</string>
     <string name="phone_quiet_start_title">Beginn der Ruhezeiten</string>
@@ -44,7 +44,7 @@
     <string name="phone_later_minutes">Spätere Minuten</string>
     <string name="phone_earlier_minutes">Frühere Minuten</string>
 
-    <string name="phone_phones_note">Ein Chat, den du von einem Telefon aus sendest, nutzt dieses Telefon. Geplante Jobs und Chats aus Hermes Desktop oder dem Dashboard nutzen das erste Telefon dieser Liste, auf dem das Tool an ist. Ein entferntes Telefon kommt zurück, wenn Kyllene darauf noch mit eingeschalteten Telefon-Tools angemeldet ist.</string>
+    <string name="phone_phones_note">Ein Chat, den du von einem Telefon aus sendest, nutzt dieses Telefon. Geplante Jobs und Chats aus Hermes Desktop oder dem Dashboard nutzen das erste Telefon dieser Liste, auf dem das Tool an ist. Ein entferntes Telefon kommt zurück, wenn Hermes Twin darauf noch mit eingeschalteten Telefon-Tools angemeldet ist.</string>
     <string name="phone_this_phone">%1$s · Dieses Telefon</string>
     <string name="phone_move_up">%1$s nach oben</string>
     <string name="phone_move_down">%1$s nach unten</string>
@@ -59,7 +59,7 @@
     <string name="phone_seen_ago">%1$s · vor %2$s gesehen</string>
     <string name="phone_seen_just_now">%1$s · gerade gesehen</string>
     <string name="phone_remove_title">%1$s entfernen?</string>
-    <string name="phone_remove_message">Der Agent nutzt seine Telefon-Tools nicht mehr, und wartende Aufrufe werden abgelehnt. Ist Kyllene auf diesem Telefon noch mit eingeschalteten Telefon-Tools angemeldet, kommt es bei der nächsten Verbindung zurück.</string>
+    <string name="phone_remove_message">Der Agent nutzt seine Telefon-Tools nicht mehr, und wartende Aufrufe werden abgelehnt. Ist Hermes Twin auf diesem Telefon noch mit eingeschalteten Telefon-Tools angemeldet, kommt es bei der nächsten Verbindung zurück.</string>
 
     <string name="phone_places_note_on">Android prüft alle paar Minuten, eine Nachricht kann also etwas später kommen. Sie wird in deinem Namen gesendet, mit dem Ort als Absender markiert.</string>
     <string name="phone_places_note_off">Beobachtete Orte ist aus, also löst keiner davon aus.</string>
@@ -71,22 +71,22 @@
     <string name="phone_just_now">Gerade eben</string>
     <string name="phone_ago">vor %1$s</string>
 
-    <string name="phone_need_notifications">Schalte die Benachrichtigungen von Kyllene ein: Änderungen werden dort erfragt.</string>
-    <string name="phone_need_dnd">Erlaube Kyllene, „Bitte nicht stören“ zu ändern.</string>
-    <string name="phone_need_usage">Gib Kyllene Zugriff auf die Nutzungsdaten, um zu sehen, welche Apps du nutzt.</string>
-    <string name="phone_need_location">Erlaube Kyllene, den Standort dieses Telefons zu nutzen.</string>
+    <string name="phone_need_notifications">Schalte die Benachrichtigungen von Hermes Twin ein: Änderungen werden dort erfragt.</string>
+    <string name="phone_need_dnd">Erlaube Hermes Twin, „Bitte nicht stören“ zu ändern.</string>
+    <string name="phone_need_usage">Gib Hermes Twin Zugriff auf die Nutzungsdaten, um zu sehen, welche Apps du nutzt.</string>
+    <string name="phone_need_location">Erlaube Hermes Twin, den Standort dieses Telefons zu nutzen.</string>
     <string name="phone_need_precise">Erlaube den genauen Standort: Android beobachtet Orte nur damit.</string>
-    <string name="phone_need_always">Erlaube den Standort immer: Orte werden beobachtet, während Kyllene geschlossen ist. Wähle „Immer zulassen“.</string>
-    <string name="phone_need_calendar">Erlaube Kyllene, deinen Kalender zu nutzen.</string>
-    <string name="phone_need_contacts">Erlaube Kyllene, deine Kontakte zu lesen.</string>
+    <string name="phone_need_always">Erlaube den Standort immer: Orte werden beobachtet, während Hermes Twin geschlossen ist. Wähle „Immer zulassen“.</string>
+    <string name="phone_need_calendar">Erlaube Hermes Twin, deinen Kalender zu nutzen.</string>
+    <string name="phone_need_contacts">Erlaube Hermes Twin, deine Kontakte zu lesen.</string>
     <string name="phone_need_health_update">Aktualisiere Health Connect, woher die Daten kommen.</string>
     <string name="phone_need_health_install">Installiere Health Connect, woher die Daten kommen.</string>
     <string name="phone_need_health_none">Dieses Telefon hat kein Health Connect.</string>
-    <string name="phone_need_health_read">Erlaube Kyllene, in Health Connect Schritte, Schlaf oder Puls zu lesen.</string>
-    <string name="phone_need_call_notifications">Schalte die Benachrichtigungen von Kyllene ein: Dort klingelt der Anruf.</string>
+    <string name="phone_need_health_read">Erlaube Hermes Twin, in Health Connect Schritte, Schlaf oder Puls zu lesen.</string>
+    <string name="phone_need_call_notifications">Schalte die Benachrichtigungen von Hermes Twin ein: Dort klingelt der Anruf.</string>
     <string name="phone_need_full_screen">Erlaube Vollbild-Benachrichtigungen, damit der Anruf über dem Sperrbildschirm erscheint.</string>
-    <string name="phone_need_android">Telefon-Tools funktionieren mit Kyllene auf einem Android-Telefon.</string>
-    <string name="phone_optional_closed">Auch wenn Kyllene geschlossen ist (optional)</string>
+    <string name="phone_need_android">Telefon-Tools funktionieren mit Hermes Twin auf einem Android-Telefon.</string>
+    <string name="phone_optional_closed">Auch wenn Hermes Twin geschlossen ist (optional)</string>
     <string name="phone_optional_health">Auch Schritte, Schlaf oder Puls (optional)</string>
 
     <string name="phone_tool_battery">Akku</string>
@@ -104,7 +104,7 @@
     <string name="phone_tool_clipboard">In die Zwischenablage kopieren</string>
     <string name="phone_tool_clipboard_detail">Legt Text in deine Zwischenablage, nachdem du es erlaubst. Liest nie, was dort ist.</string>
     <string name="phone_tool_location">Standort</string>
-    <string name="phone_tool_location_detail">Wo das Telefon ist und die nächste Adresse, so genau, wie du es erlaubst. Solange Kyllene offen ist, außer du erlaubst es auch geschlossen.</string>
+    <string name="phone_tool_location_detail">Wo das Telefon ist und die nächste Adresse, so genau, wie du es erlaubst. Solange Hermes Twin offen ist, außer du erlaubst es auch geschlossen.</string>
     <string name="phone_tool_geofences">Beobachtete Orte</string>
     <string name="phone_tool_geofences_detail">Ankommen an einem Ort oder ihn verlassen schickt seine Nachricht an den Chat, aus dem er hinzugefügt wurde. Hinzufügen oder Entfernen fragt dich vorher; braucht immer den genauen Standort.</string>
     <string name="phone_tool_calendar">Kalender</string>
@@ -112,7 +112,7 @@
     <string name="phone_tool_contacts">Kontakte</string>
     <string name="phone_tool_contacts_detail">Sucht Personen nach Name, Nummer oder E-Mail: nur ihre Namen, Nummern und E-Mails, wenige auf einmal.</string>
     <string name="phone_tool_health">Gesundheit</string>
-    <string name="phone_tool_health_detail">Schritte, Schlaf und Puls aus Health Connect, so viel, wie du dort erlaubst. Solange Kyllene offen ist, außer du erlaubst es auch geschlossen.</string>
+    <string name="phone_tool_health_detail">Schritte, Schlaf und Puls aus Health Connect, so viel, wie du dort erlaubst. Solange Hermes Twin offen ist, außer du erlaubst es auch geschlossen.</string>
     <string name="phone_tool_show_ui">Bildschirme im Chat (Experiment)</string>
     <string name="phone_tool_show_ui_detail">Der Agent zeichnet unter seiner Antwort einen kleinen Bildschirm mit Knöpfen, Auswahl oder einem Formular und wartet bis zu 5 Minuten auf dein Tippen. Nur Android.</string>
     <string name="phone_tool_call_me">Hermes darf mich anrufen</string>

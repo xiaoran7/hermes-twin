@@ -468,8 +468,8 @@
     <string name="chat_notice_voice_needs_ffmpeg">Le chat vocal a besoin de ffmpeg dans /usr/bin/ffmpeg pour dire ses réponses. Installez-le, puis relancez le chat vocal.</string>
     <string name="chat_notice_nothing_waiting">Rien en attente</string>
     <string name="chat_notice_adopted">%1$s adopté</string>
-    <string name="chat_notice_prompt_not_sent">Le prompt n’a pas été envoyé : Kyllene n’a pas pu joindre le Gateway. Il est dans la zone de saisie.</string>
-    <string name="chat_notice_call_not_started">L’appel n’a pas démarré : Kyllene n’a pas pu joindre le Gateway.</string>
+    <string name="chat_notice_prompt_not_sent">Le prompt n’a pas été envoyé : Hermes Twin n’a pas pu joindre le Gateway. Il est dans la zone de saisie.</string>
+    <string name="chat_notice_call_not_started">L’appel n’a pas démarré : Hermes Twin n’a pas pu joindre le Gateway.</string>
     <string name="chat_notice_too_many_files">Jusqu’à %1$d pièces jointes par message.</string>
     <string name="chat_notice_file_too_large">%1$s dépasse %2$d Mo.</string>
     <string name="chat_uploading">Envoi de %1$s · %2$d %</string>

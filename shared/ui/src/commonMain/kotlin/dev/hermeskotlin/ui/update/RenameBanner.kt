@@ -51,18 +51,9 @@ class RenameOffer(val show: Boolean, val onDismiss: () -> Unit)
 
 val LocalRenameOffer = compositionLocalOf { RenameOffer(false) {} }
 
-/** Asks once per launch whether the rename notice is still due (see [RenameNotice]). */
+/** Disabled on Hermes Twin fork (no legacy Herald -> Kyllene migration notice). */
 @Composable
-fun rememberRenameOffer(): RenameOffer {
-    val notice = koinInject<RenameNotice>()
-    val scope = rememberCoroutineScope()
-    var show by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { show = notice.pending() }
-    return RenameOffer(show) {
-        show = false
-        scope.launch { notice.dismiss() }
-    }
-}
+fun rememberRenameOffer(): RenameOffer = RenameOffer(false) {}
 
 /** A card saying Herald is now Kyllene and that nothing else changed, until it is closed. */
 @Composable

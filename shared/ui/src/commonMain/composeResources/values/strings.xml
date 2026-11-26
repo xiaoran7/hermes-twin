@@ -108,7 +108,7 @@
     <string name="settings_show_pet">Show the pet</string>
     <string name="settings_show_pet_detail">The profile’s pet sits on the composer and acts out what the agent is doing. Adopt one with /pet.</string>
     <string name="settings_link_previews">Show link previews</string>
-    <string name="settings_link_previews_detail">A card for each web link in a finished reply. Kyllene opens the linked pages and their pictures itself, without your gateway’s cookies.</string>
+    <string name="settings_link_previews_detail">A card for each web link in a finished reply. Hermes Twin opens the linked pages and their pictures itself, without your gateway’s cookies.</string>
     <string name="settings_suggested_replies">Suggested replies</string>
     <string name="settings_suggestions_what">After a reply, the message you’d likely send next, over the composer: tap it to edit and send. It comes from the gateway’s Next Prompt plugin, which asks a model once per turn.</string>
     <string name="settings_suggestions_what_desktop">After a reply, the message you’d likely send next, over the composer: click it to edit and send. It comes from the gateway’s Next Prompt plugin, which asks a model once per turn.</string>
@@ -135,9 +135,9 @@
     <string name="settings_notify_requests">Approvals and questions</string>
     <string name="settings_notify_requests_detail">When the agent waits on you. Answer right from the notification.</string>
     <string name="settings_notify_replies">Finished replies</string>
-    <string name="settings_notify_replies_detail">When a turn ends while Kyllene is in the background. Reply from the notification.</string>
-    <string name="settings_notify_other_in_app">Notify for other chats while Kyllene is open</string>
-    <string name="settings_notify_other_in_app_detail">Replies and requests in chats other than the one on screen notify even while you’re in Kyllene.</string>
+    <string name="settings_notify_replies_detail">When a turn ends while Hermes Twin is in the background. Reply from the notification.</string>
+    <string name="settings_notify_other_in_app">Notify for other chats while Hermes Twin is open</string>
+    <string name="settings_notify_other_in_app_detail">Replies and requests in chats other than the one on screen notify even while you’re in Hermes Twin.</string>
     <string name="settings_alerts_other_chats">Alerts for other chats</string>
     <string name="settings_alerts_other_chats_detail">While you’re in a chat, a dot on Sessions when another chat replies or waits on you.</string>
     <string name="settings_banner_other_chats">Banner for other chats</string>
@@ -153,7 +153,7 @@
     <string name="settings_push_outdated">The gateway’s herald-push plugin is %1$s; this needs %2$s. Update it below.</string>
     <string name="settings_push_too_old">The gateway’s herald-push plugin is too old.</string>
     <string name="settings_push_failed">Couldn’t set up: %1$s</string>
-    <string name="settings_push_unknown">On. Checks with the gateway the next time Kyllene reaches it.</string>
+    <string name="settings_push_unknown">On. Checks with the gateway the next time Hermes Twin reaches it.</string>
     <string name="settings_error_unknown">unknown error</string>
     <string name="settings_phone_tools">Phone tools</string>
     <string name="settings_phone_tools_off">Off. Let the agent use this phone, each tool only once you turn it on.</string>
@@ -163,7 +163,7 @@
     <string name="settings_connected_devices_pebble_on">Pebble on.</string>
     <string name="settings_connected_devices_pebble_answers">Pebble on, answering approvals and questions.</string>
     <string name="settings_app_lock">App lock</string>
-    <string name="settings_app_lock_detail">Ask for your fingerprint, face or screen lock when Kyllene opens and after a minute away. Hides Kyllene in Recents and blocks screenshots of it. Notification actions keep working.</string>
+    <string name="settings_app_lock_detail">Ask for your fingerprint, face or screen lock when Hermes Twin opens and after a minute away. Hides Hermes Twin in Recents and blocks screenshots of it. Notification actions keep working.</string>
     <string name="settings_app_lock_needs_screen_lock">Set a screen lock in Android’s settings first.</string>
     <string name="settings_switch_gateway">Switch or add a gateway</string>
     <string name="settings_sign_out">Sign out</string>
@@ -178,12 +178,12 @@
     <string name="update_available">Version %1$s is out</string>
     <string name="update_install_hint">Install it over this one; your sign-in and settings stay.</string>
     <string name="settings_check_sheet_detail">Each stage is tested on its own.</string>
-    <string name="start_instruction_what">Each new chat you start in Kyllene tells the agent this first. It stays out of the chat, here and on your other Hermes apps. Chats already going keep what they started with. Leave it empty for none.</string>
+    <string name="start_instruction_what">Each new chat you start in Hermes Twin tells the agent this first. It stays out of the chat, here and on your other Hermes apps. Chats already going keep what they started with. Leave it empty for none.</string>
     <string name="start_instruction_placeholder">What should every new chat know?</string>
     <string name="start_instruction_suggestions">Suggestions</string>
     <string name="start_instruction_suggestion_phone">I’m on my phone: keep replies short and skip long tables.</string>
     <string name="start_instruction_suggestion_short">I’m on my phone, often on the go. Answer in a few sentences unless I ask for more.</string>
-    <string name="app_icon_restart">Kyllene restarts to switch its icon. Some launchers take it off the home screen; add it again from the app list.</string>
+    <string name="app_icon_restart">Hermes Twin restarts to switch its icon. Some launchers take it off the home screen; add it again from the app list.</string>
     <string name="app_icon_group_colors">Colors</string>
     <string name="app_icon_group_patterns">Patterns</string>
     <string name="app_icon_blue">Blue</string>
@@ -195,18 +195,18 @@
     <string name="app_icon_hearts">Hearts</string>
     <string name="app_icon_marks">Marks</string>
     <string name="app_icon_bubbles">Bubbles</string>
-    <string name="app_lock_title">Kyllene is locked</string>
+    <string name="app_lock_title">Hermes Twin is locked</string>
     <string name="app_lock_detail">Unlock with your fingerprint, face or screen lock.</string>
     <string name="plugin_install_title">Install on the gateway?</string>
-    <string name="plugin_install_message">%1$s needs the herald-push plugin on your gateway. If it isn’t there yet, Kyllene installs version %2$s from %3$s, at the commit this Kyllene was reviewed with. %4$s Updates are only installed when you choose to, and you can remove the plugin on the gateway at any time.</string>
+    <string name="plugin_install_message">%1$s needs the herald-push plugin on your gateway. If it isn’t there yet, Hermes Twin installs version %2$s from %3$s, at the commit this Hermes Twin was reviewed with. %4$s Updates are only installed when you choose to, and you can remove the plugin on the gateway at any time.</string>
     <string name="plugin_next_prompt_title">Install Next Prompt?</string>
-    <string name="plugin_next_prompt_message">Kyllene installs Next Prompt %1$s, a community plugin, from %2$s, at the commit this Kyllene was reviewed with. After every turn, in Kyllene, Hermes Desktop and the terminal alike, it sends the last few messages of the chat to your model (or the one set for its auxiliary task) and keeps the reply it suggests. That’s one more model call per turn. You can remove it on the gateway at any time.</string>
+    <string name="plugin_next_prompt_message">Hermes Twin installs Next Prompt %1$s, a community plugin, from %2$s, at the commit this Hermes Twin was reviewed with. After every turn, in Hermes Twin, Hermes Desktop and the terminal alike, it sends the last few messages of the chat to your model (or the one set for its auxiliary task) and keeps the reply it suggests. That’s one more model call per turn. You can remove it on the gateway at any time.</string>
     <string name="plugin_notifications_what">It watches your bots’ chats and sends each new reply to this phone, end-to-end encrypted through ntfy.sh.</string>
     <string name="plugin_update_needed_row">Update the gateway’s plugin to %1$s</string>
     <string name="plugin_update_row">Plugin update: %1$s → %2$s</string>
     <string name="plugin_update_title">Update the plugin?</string>
-    <string name="plugin_update_message">Kyllene updates older herald-push copies on the gateway and its bot profiles to %1$s from %2$s, at the commit this Kyllene was reviewed with. Disabled copies stay disabled. Running chats gain new tools when their agent session reloads.</string>
-    <string name="plugin_update_needs_it">This Kyllene needs the update.</string>
+    <string name="plugin_update_message">Hermes Twin updates older herald-push copies on the gateway and its bot profiles to %1$s from %2$s, at the commit this Hermes Twin was reviewed with. Disabled copies stay disabled. Running chats gain new tools when their agent session reloads.</string>
+    <string name="plugin_update_needs_it">This Hermes Twin needs the update.</string>
     <string name="plugin_update_optional">Updates are only installed when you choose to.</string>
     <string name="settings_alerts_phone_next">Long-press Sessions for the next one.</string>
     <string name="settings_search_placeholder">Search settings</string>
@@ -214,7 +214,7 @@
     <string name="settings_text_size_desktop_detail">The text alone, on top of the zoom.</string>
     <string name="settings_section_desktop">Desktop</string>
     <string name="settings_keep_running">Keep running in the tray</string>
-    <string name="settings_keep_running_detail">Closing the window leaves Kyllene in the tray, still telling you of replies and questions. Quit from the tray’s menu.</string>
+    <string name="settings_keep_running_detail">Closing the window leaves Hermes Twin in the tray, still telling you of replies and questions. Quit from the tray’s menu.</string>
     <string name="settings_quick_entry">Quick entry</string>
     <string name="settings_quick_entry_detail">%1$s from any app opens a small box to ask Hermes, in a new chat or the open one. Windows only for now.</string>
     <string name="settings_quick_entry_taken">Another app has these keys now, so it can’t open.</string>
@@ -231,8 +231,8 @@
     <string name="settings_zoom_smaller">Smaller</string>
     <string name="settings_zoom_reset">100%</string>
     <string name="settings_zoom_bigger">Bigger</string>
-    <string name="settings_notify_requests_desktop_detail">When the agent waits on you and Kyllene isn’t the window in use.</string>
-    <string name="settings_notify_replies_desktop_detail">When a turn ends or fails while Kyllene isn’t the window in use. Click it to open the chat.</string>
+    <string name="settings_notify_requests_desktop_detail">When the agent waits on you and Hermes Twin isn’t the window in use.</string>
+    <string name="settings_notify_replies_desktop_detail">When a turn ends or fails while Hermes Twin isn’t the window in use. Click it to open the chat.</string>
     <string name="settings_alerts_desktop_next">%1$s goes to the next one.</string>
     <string name="settings_call_target">Default Call target</string>
     <string name="settings_call_target_detail">Where your call is routed, when you use call Hermes. Hold the app icon from your app drawer to use it</string>
@@ -254,8 +254,8 @@
     <string name="start_instruction_suggestion_direct">Be direct. Lead with the answer, then the detail.</string>
     <string name="update_downloading">Downloading…</string>
     <string name="connected_devices_section_pebble">Pebble</string>
-    <string name="connected_devices_pebble">Kyllene on the Pebble</string>
-    <string name="connected_devices_pebble_detail">Talk to Hermes from Kyllene’s Pebble watchapp, and let it ring there. Off, the watchapp says so and nothing goes to it.</string>
+    <string name="connected_devices_pebble">Hermes Twin on the Pebble</string>
+    <string name="connected_devices_pebble_detail">Talk to Hermes from Hermes Twin’s Pebble watchapp, and let it ring there. Off, the watchapp says so and nothing goes to it.</string>
     <string name="connected_devices_answers">Answer on the Pebble</string>
     <string name="connected_devices_answers_detail">Approvals and questions can be answered on the watch, which doesn’t ask for this phone’s unlock: anyone wearing it can answer them.</string>
     <string name="connected_devices_section_prompts">Pebble prompts</string>
@@ -264,7 +264,7 @@
     <string name="connected_devices_prompt_remove">Remove this prompt</string>
     <string name="connected_devices_prompt_add">Add a prompt</string>
     <string name="connected_devices_section_wear">Wear OS</string>
-    <string name="connected_devices_wear_detail">Kyllene on a Wear OS watch keeps its own settings: on the watch, open Kyllene’s chats and tap Settings. Whether it rings along with the phone is in Phone tools › Calls, as for a Pebble.</string>
+    <string name="connected_devices_wear_detail">Hermes Twin on a Wear OS watch keeps its own settings: on the watch, open Hermes Twin’s chats and tap Settings. Whether it rings along with the phone is in Phone tools › Calls, as for a Pebble.</string>
     <plurals name="settings_phone_tools_count">
         <item quantity="one">1 tool on.</item>
         <item quantity="other">%1$d tools on.</item>
@@ -282,11 +282,11 @@
     <string name="managed_update_denied">Your system didn’t allow this update. Allow updates in privacy settings or use its update tools.</string>
     <string name="managed_update_system">Use your system’s update tools to review and install this update, including any permission changes.</string>
     <string name="managed_update_uncertain">The update’s outcome is unknown. Check your system’s update tools before trying again.</string>
-    <string name="managed_update_restart_failed">Restart could not be confirmed. Finish your work, then quit and reopen Kyllene.</string>
+    <string name="managed_update_restart_failed">Restart could not be confirmed. Finish your work, then quit and reopen Hermes Twin.</string>
     <string name="managed_update_unavailable">App updates are unavailable here. Use your system’s update tools.</string>
     <string name="managed_update_failed">The update failed. Try again or use your system’s update tools.</string>
     <string name="managed_update_restart">Restart</string>
-    <string name="managed_update_restart_title">Restart Kyllene?</string>
+    <string name="managed_update_restart_title">Restart Hermes Twin?</string>
     <string name="managed_update_restart_warning">Finish calls and save your work. Restart closes all windows; unsaved changes and attachments may be lost.</string>
     <string name="managed_update_restart_now">Restart now</string>
     <string name="app_page_phone_control">Phone control</string>
@@ -573,4 +573,32 @@
     <string name="schedule_banner_cloud_enabled">Cloud semantic triage enabled (past local_only captures are never backfilled).</string>
     <string name="schedule_banner_cloud_disabled">Switched back to local-only mode; future captures are stamped local_only.</string>
     <string name="schedule_banner_require_read_first">Enable “Read notifications” for this app before granting auto-create events.</string>
+
+    <!-- Proactive permissions & MIT attribution -->
+    <string name="settings_section_permissions">Permissions</string>
+    <string name="settings_attribution_title">Open-source attribution</string>
+    <string name="settings_attribution_detail">Hermes Twin (MIT) · Built upon Giton22/kyllene &amp; upstream MIT projects</string>
+    <string name="permissions_onboarding_title">Enable core permissions</string>
+    <string name="permissions_onboarding_intro">Grant notification, app notification access, storage, and background permissions so cloud replies, ntfy pushes, attachments, and schedule capture work smoothly.</string>
+    <string name="permissions_onboarding_grant_runtime">Grant runtime permissions</string>
+    <string name="permissions_onboarding_later">Later in Settings</string>
+    <string name="permissions_onboarding_done">Done</string>
+    <string name="permissions_missing_summary">%1$d permissions not enabled yet</string>
+    <string name="permissions_grant_all_runtime">Grant now</string>
+    <string name="permissions_state_granted">Granted</string>
+    <string name="permissions_action_grant">Enable</string>
+    <string name="permissions_post_notifications_title">System notifications</string>
+    <string name="permissions_post_notifications_detail">Receive cloud replies, approvals, alarms, and encrypted ntfy pushes.</string>
+    <string name="permissions_listener_title">Read app notifications</string>
+    <string name="permissions_listener_detail">Required by the Schedule engine to capture reminders from selected apps.</string>
+    <string name="permissions_storage_title">Storage &amp; media</string>
+    <string name="permissions_storage_detail">Read photos, audio, video, and local attachments.</string>
+    <string name="permissions_exact_alarm_title">Exact alarms</string>
+    <string name="permissions_exact_alarm_detail">Trigger local schedule reminders on time.</string>
+    <string name="permissions_battery_title">Unrestricted background</string>
+    <string name="permissions_battery_detail">Prevent the system from killing ntfy push and notification capture when locked.</string>
+    <string name="schedule_perm_banner_title">Grant notification permissions to capture app reminders and fire alerts.</string>
+    <string name="schedule_perm_banner_listener">Enable notification access</string>
+    <string name="schedule_perm_banner_notify">Enable notifications</string>
+
 </resources>

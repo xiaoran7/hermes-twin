@@ -50,6 +50,9 @@ import dev.hermeskotlin.designsystem.bodySmall
 import dev.hermeskotlin.designsystem.caption
 import dev.hermeskotlin.designsystem.code
 import dev.hermeskotlin.designsystem.colors
+import dev.hermeskotlin.designsystem.components.Button
+import dev.hermeskotlin.designsystem.components.ButtonSize
+import dev.hermeskotlin.designsystem.components.ButtonVariant
 import dev.hermeskotlin.designsystem.components.IconButton
 import dev.hermeskotlin.designsystem.components.SectionLabel
 import dev.hermeskotlin.designsystem.components.SegmentedControl
@@ -203,6 +206,42 @@ fun ScheduleContent(
                     contentDescription = stringResource(Res.string.schedule_settings_cd),
                     onClick = onOpenSettings,
                 )
+            }
+
+            if (!notificationAccessGranted || !postNotificationsGranted) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 4.dp),
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            stringResource(Res.string.schedule_perm_banner_title),
+                            style = Theme[typography][bodySmall],
+                            color = Theme[colors][textColor],
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (!notificationAccessGranted) {
+                                Button(
+                                    stringResource(Res.string.schedule_perm_banner_listener),
+                                    onClick = onOpenNotificationAccess,
+                                    size = ButtonSize.Small,
+                                )
+                            }
+                            if (!postNotificationsGranted) {
+                                Button(
+                                    stringResource(Res.string.schedule_perm_banner_notify),
+                                    onClick = onOpenAppNotificationSettings,
+                                    variant = if (notificationAccessGranted) ButtonVariant.Primary else ButtonVariant.Secondary,
+                                    size = ButtonSize.Small,
+                                )
+                            }
+                        }
+                    }
+                }
             }
 
             SegmentedControl(

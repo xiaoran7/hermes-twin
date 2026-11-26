@@ -92,6 +92,7 @@ import dev.hermeskotlin.ui.sessions.ChatMenu
 import dev.hermeskotlin.ui.sessions.SessionsSidebar
 import dev.hermeskotlin.ui.sessions.ShownChats
 import dev.hermeskotlin.core.sessions.SessionSummary
+import dev.hermeskotlin.ui.permissions.PermissionsOnboardingHost
 import dev.hermeskotlin.ui.settings.AppLockCover
 import dev.hermeskotlin.ui.settings.PhoneQuestion
 import dev.hermeskotlin.ui.settings.PhoneQuestionDialog
@@ -136,20 +137,11 @@ import org.jetbrains.compose.resources.stringResource
 /** The current [AppSettings], for screens that change how they draw. */
 val LocalAppSettings = compositionLocalOf { AppSettings() }
 
-/** The app's own version name, shown in Settings; null when the platform didn't pass one. */
+/** The app's own version name and release repo (null/blank for local or private builds). */
 val LocalAppVersion = staticCompositionLocalOf<String?> { null }
+val LocalReleasesRepo = staticCompositionLocalOf<String?> { null }
 
-/**
- * Root composable shared by every platform. Koin must be started by the platform host first.
- * [onDarkTheme] tells the host which theme is showing, e.g. to color the system bar icons. [onBackground] tells it
- * the color behind the screens, for a window that shows its own until the first frame and between resizes.
- * [releasesRepo] is the GitHub `owner/name` the build was released from, to look for newer releases.
- * While [locked] (App lock), a cover hides everything until [onUnlock] lets the user back in.
- * [phoneQuestion] is a phone tool asking before it changes something, shown over any screen.
- * [titleBar] is the desktop's own title bar, whose row the screens share.
- * [onSessionEnded] is told the gateway (its saved URL) whose signed-in session the desktop's main window just left,
- * for the windows of its chats.
- */
+/** Root composable shared by every platform. Koin must be started by the platform host first. */
 @Composable
 fun App(
     appVersion: String? = null,
@@ -187,6 +179,7 @@ fun App(
             LocalCodeWrap provides settings.wrapCode,
             LocalGlow provides settings.glow,
             LocalAppVersion provides appVersion,
+            LocalReleasesRepo provides releasesRepo,
             LocalUpdateOffer provides rememberUpdateOffer(releasesRepo, appVersion, settings.checkForUpdates),
             LocalRenameOffer provides rememberRenameOffer(),
             LocalDensity provides Density(density.density, density.fontScale * settings.textSize.scale),
@@ -378,6 +371,7 @@ private fun Routes() {
             val chat: ChatViewModel = koinViewModel()
             SideEffect { boundChat.value = chat }
             Home(r, app, onOpenGateways = { gatewaysOpen = true }, onRevealChat = ::revealChat, chat = chat)
+            PermissionsOnboardingHost(active = true)
         }
     }
 

@@ -2,6 +2,19 @@
 
 All notable changes to **Hermes Twin** are documented in this file.
 
+## [0.1.3] - 2026-11-26
+
+### Added
+- **Proactive Android Permissions System**:
+  - Added unified `AppPermissions` platform bridge (`shared/ui/.../permissions/`) tracking 5 core capabilities with live `ON_RESUME` refresh: system notifications (`POST_NOTIFICATIONS`), app notification access (`NotificationListenerService`), media/storage read (`READ_MEDIA_{IMAGES,VIDEO,AUDIO}` / `READ_EXTERNAL_STORAGE`), exact alarms (`SCHEDULE_EXACT_ALARM`), and battery keep-alive (`REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`).
+  - Replaced delayed first-turn notification prompt in `HeraldActivity` with immediate first-launch runtime permission requests (notifications + storage/media), plus a dismissible one-time **Permissions Setup** onboarding dialog (`PermissionsOnboardingHost`) after sign-in.
+  - Added a dedicated **Permissions** section in Settings, immediate `POST_NOTIFICATIONS` auto-request when enabling `Notifications anywhere` / tapping `Send test notification` / enabling notification toggles, and a one-tap permission banner at the top of `ScheduleScreen`.
+
+### Changed
+- **MIT Fork Rebranding & Upstream Attribution**:
+  - Replaced user-facing `Kyllene` brand copy across Android/Compose resources, sidebar header, and phone tool diagnostics with **Hermes Twin**, disabled the legacy Herald-to-Kyllene rename banner, removed upstream's community Discord invite link, and hid the GitHub update switch when `RELEASES_REPO` is unset.
+  - Preserved original MIT license copyright (`Giton22`) alongside `Tanner` in `LICENSE`, pointed `HealthPrivacyActivity` to `xiaoran7/hermes-twin`, and added a clean **Open-source attribution** entry in Settings -> About.
+
 ## [0.1.2] - 2026-11-26
 
 ### Added
