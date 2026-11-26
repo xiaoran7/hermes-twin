@@ -21,6 +21,8 @@
     <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
     <!-- The Alarms phone tool hands an alarm or a timer to the clock app. -->
     <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
+    <!-- Exact alarms for Solum local schedule reminders (TwinAlarmScheduler degrades cleanly when revoked). -->
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <!-- The Screen time phone tool, once the user grants Usage access in Android's settings. -->
     <uses-permission
         android:name="android.permission.PACKAGE_USAGE_STATS"
@@ -358,36 +360,42 @@
             android:name=".phone.GeofenceReceiver"
             android:exported="false" />
 
-        <!--
-            Messages from Herald's watch app (the Data Layer delivers only from an app with this package name and
-            signing key): what's asked there goes to Hermes from here.
-        -->
-        <service
-            android:name=".wear.WearBridgeService"
-            android:exported="true">
+        <!-- Receives targeted wake/handback broadcasts from Agent-VScreen when event_target = dev.tanner.hermestwin. -->
+        <receiver
+            android:name=".vscreen.VScreenEventReceiver"
+            android:exported="true"
+            tools:ignore="ExportedReceiver">
             <intent-filter>
-                <action android:name="com.google.android.gms.wearable.MESSAGE_RECEIVED" />
-                <action android:name="com.google.android.gms.wearable.CHANNEL_EVENT" />
-                <data
-                    android:host="*"
-                    android:pathPrefix="/herald/"
-                    android:scheme="wear" />
+                <action android:name="com.kilon.agentvscreen.action.EVENT" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Solum-style local notification listener (fail-closed policy gate, atomic per-file spool). -->
+        <service
+            android:name=".solum.TwinNotificationListener"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
             </intent-filter>
         </service>
 
-        <!--
-            Messages from Kyllene's Pebble watchapp, handed over by the Pebble phone app while the watchapp is open.
-            Exported for the Pebble app to bind; PebbleKit's base class answers only the Pebble app Kyllene picked
-            (PebbleApps), checked by the caller's uid.
-        -->
-        <service
-            android:name=".pebble.PebbleBridgeService"
-            android:exported="true"
-            tools:ignore="ExportedService">
+        <!-- Fires local Solum schedule reminders persisted in alarm-schedule.json. -->
+        <receiver
+            android:name=".solum.TwinAlarmReceiver"
+            android:exported="false" />
+
+        <!-- Re-arms persisted local reminders after reboot, package update, or exact-alarm grant change. -->
+        <receiver
+            android:name=".solum.TwinBootReceiver"
+            android:exported="false">
             <intent-filter>
-                <action android:name="io.rebble.pebblekit2.RECEIVE_DATA_FROM_WATCH" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
             </intent-filter>
-        </service>
+        </receiver>
 
         <service
             android:name=".notify.VoiceCallService"
@@ -441,7 +449,7 @@
             android:name=".notify.PhoneCallActivity"
             android:exported="false"
             android:launchMode="singleTask"
-            android:taskAffinity="dev.herald.call"
+            android:taskAffinity="dev.tanner.hermestwin.call"
             android:theme="@style/Theme.HermesKotlin" />
 
         <!-- Allow on a phone tool's question: does the change from the tap, invisible and out of Herald's task. -->

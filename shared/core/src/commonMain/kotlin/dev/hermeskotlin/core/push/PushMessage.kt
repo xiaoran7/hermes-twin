@@ -33,6 +33,15 @@ data class PushMessage(
     val notify: Boolean = false,
     /** When a [CRON_RUN] finished, unix seconds. */
     val at: Long? = null,
+    /** Optional fields carried by [VSCREEN_WAKE] and [SCHEDULE_PROPOSAL] envelopes. */
+    val kind: String? = null,
+    val name: String? = null,
+    val seq: Long? = null,
+    val title: String? = null,
+    @SerialName("proposal_id") val proposalId: String? = null,
+    @SerialName("start_iso") val startIso: String? = null,
+    @SerialName("end_iso") val endIso: String? = null,
+    val confidence: Double? = null,
 ) {
     companion object {
         // The types the phone acts on. The others in docs/push-protocol.md (approval, and the
@@ -51,6 +60,12 @@ data class PushMessage(
 
         /** A cron job the user follows finished a run ([job], [run], [status], [text] its start). */
         const val CRON_RUN = "cron_run"
+
+        /** An Agent-VScreen `--keep wake` or handback notice published by Cloud Hermes. */
+        const val VSCREEN_WAKE = "vscreen_wake"
+
+        /** An urgent Solum schedule proposal waiting for explicit human confirmation on the phone. */
+        const val SCHEDULE_PROPOSAL = "schedule_proposal"
 
         /** Gateway → phone messages are news; older than a day they're dropped. */
         const val MAX_AGE_G2P_SECONDS = 24 * 3600L

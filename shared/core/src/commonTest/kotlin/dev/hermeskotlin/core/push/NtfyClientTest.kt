@@ -52,4 +52,32 @@ class NtfyClientTest {
     fun onlyPushTopicsAreAddressed() = runTest {
         assertFailsWith<IllegalArgumentException> { client("").subscribe("https://ntfy.example", "../admin", null).toList() }
     }
+
+    @Test
+    fun customSelfHostedServerIsNormalizedAndInvalidFallsBackToDefault() {
+        assertEquals("https://ntfy.example.com", NtfyClient.resolveServer("  https://ntfy.example.com/  "))
+        assertEquals("https://push.example.org:8443", NtfyClient.resolveServer("https://push.example.org:8443/"))
+        assertEquals(NtfyClient.DEFAULT_SERVER, NtfyClient.resolveServer(""))
+        assertEquals(NtfyClient.DEFAULT_SERVER, NtfyClient.resolveServer("   "))
+        assertEquals(NtfyClient.DEFAULT_SERVER, NtfyClient.resolveServer("http://ntfy.example.com"))
+        assertEquals(NtfyClient.DEFAULT_SERVER, NtfyClient.resolveServer("https://ntfy.sh/path"))
+    }
+
+    @Test
+    fun authTokenIsSentOnlyOverHttpsAndSupportsExplicitScheme() = runTest {
+        val headers = mutableListOf<String?>()
+        val authClient = NtfyClient(
+            createHttpClient(
+                MockEngine { request ->
+                    headers += request.headers["Authorization"]
+                    respond("")
+                },
+            ),
+        )
+        authClient.subscribe("https://ntfy.example.com", topic, null, authToken = "tk_secret_123").toList()
+        authClient.subscribe("https://ntfy.example.com", topic, null, authToken = "Basic dXNlcjpwYXNz").toList()
+        authClient.subscribe("http://ntfy.example.com", topic, null, authToken = "tk_secret_123").toList()
+        authClient.subscribe("https://ntfy.example.com", topic, null, authToken = "   ").toList()
+        assertEquals(listOf("Bearer tk_secret_123", "Basic dXNlcjpwYXNz", null, null), headers)
+    }
 }

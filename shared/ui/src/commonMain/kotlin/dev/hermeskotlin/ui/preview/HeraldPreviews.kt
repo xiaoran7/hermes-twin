@@ -54,10 +54,7 @@ import dev.hermeskotlin.designsystem.components.Toast
 import dev.hermeskotlin.core.capabilities.McpServer
 import dev.hermeskotlin.core.capabilities.Skill
 import dev.hermeskotlin.core.capabilities.Toolset
-import dev.hermeskotlin.core.phone.AgentScreens
-import dev.hermeskotlin.ui.chat.AgentScreenContext
 import dev.hermeskotlin.ui.chat.CheckpointsSheetView
-import dev.hermeskotlin.ui.chat.LocalAgentScreens
 import dev.hermeskotlin.ui.chat.FileDownload
 import dev.hermeskotlin.ui.chat.FileLoad
 import dev.hermeskotlin.ui.chat.FileViewerPage
@@ -98,7 +95,6 @@ import dev.hermeskotlin.ui.rooms.RoomActions
 import dev.hermeskotlin.ui.rooms.RoomView
 import dev.hermeskotlin.ui.plugins.PluginsUiState
 import dev.hermeskotlin.ui.gateways.GatewaysSheet
-import dev.hermeskotlin.ui.journey.JourneySheetView
 import dev.hermeskotlin.ui.rooms.CreateRoomDialog
 import dev.hermeskotlin.ui.bots.BotEditor
 import dev.hermeskotlin.core.bots.BotDetails
@@ -114,7 +110,6 @@ import dev.hermeskotlin.ui.chat.GreetingPlaces
 import dev.hermeskotlin.ui.sessions.ProjectActionsSheet
 import dev.hermeskotlin.ui.sessions.NewProjectDialog
 import dev.hermeskotlin.ui.settings.AppIconScreen
-import dev.hermeskotlin.ui.settings.ConnectedDevicesView
 import dev.hermeskotlin.ui.settings.ConnectionCheckSheet
 import dev.hermeskotlin.ui.settings.GatewayInfo
 import dev.hermeskotlin.ui.settings.SettingsView
@@ -152,7 +147,6 @@ enum class PreviewScene(val label: String) {
     VaultSaveLogin("A login to save"),
     Undelivered("Messages that lost their reply"),
     Subagents("Subagents"),
-    AgentScreen("A screen the agent drew, waiting for a tap"),
     Voice("Voice chat"),
     VoiceCutIn("A reply read in the voice chat, talking over it on"),
     ReadAloud("A reply being read aloud"),
@@ -169,10 +163,8 @@ enum class PreviewScene(val label: String) {
     Settings("Settings"),
     AppIcons("The app icons"),
     StartInstruction("The starting instruction for new chats"),
-    ConnectedDevices("Connected devices: the Pebble and its prompts"),
     SidebarPages("The sidebar's page buttons, a few hidden"),
     Gateways("Saved gateways"),
-    Journey("What the agent has learned"),
     Insights("Insights"),
     Capabilities("Capabilities"),
     SkillsHub("The skills hub"),
@@ -237,7 +229,7 @@ fun HeraldPreview(scene: PreviewScene, dark: Boolean = true, accent: String = DE
     hermesTheme(palette)(if (dark) ColorScheme.Dark else ColorScheme.Light) {
         CompositionLocalProvider(
             LocalAccentPalette provides palette,
-            LocalAppSettings provides AppSettings(showPet = false, glow = glow),
+            LocalAppSettings provides AppSettings(glow = glow),
             LocalGlow provides glow,
         ) {
             when (scene) {
@@ -253,14 +245,6 @@ fun HeraldPreview(scene: PreviewScene, dark: Boolean = true, accent: String = DE
                 PreviewScene.VaultSaveLogin -> SampleChat(ChatSamples.vaultSaveLogin)
                 PreviewScene.Undelivered -> SampleChat(ChatSamples.undelivered)
                 PreviewScene.Subagents -> SampleChat(ChatSamples.subagents)
-                PreviewScene.AgentScreen -> CompositionLocalProvider(
-                    LocalAgentScreens provides AgentScreenContext(
-                        live = listOf(AgentScreens.Live(null, setOf(ChatSamples.SCREEN_SURFACE))),
-                        onShown = { _, _ -> },
-                        onAnswer = { _, _, _ -> true },
-                        onFail = { _, _, _ -> },
-                    ),
-                ) { SampleChat(ChatSamples.agentScreen) }
                 PreviewScene.Voice -> SampleChat(ChatSamples.voice, voiceChat = ChatSamples.listening)
                 PreviewScene.VoiceCutIn -> SampleChat(ChatSamples.voice, voiceChat = ChatSamples.speakingCutIn)
                 PreviewScene.ReadAloud -> SampleChat(ChatSamples.reply, readAloud = ReadAloudState(key = "a1"))
@@ -505,10 +489,6 @@ fun HeraldPreview(scene: PreviewScene, dark: Boolean = true, accent: String = DE
                     }
                     CreateRoomDialog(visible = true, bots = BotSamples.roster.bots, busy = null, onDismiss = {}, onCreate = { _, _ -> })
                 }
-                PreviewScene.Journey -> Box(Modifier.fillMaxSize()) {
-                    SampleChat(ChatSamples.reply)
-                    JourneySheetView(visible = true, state = remember { PageSamples.journey() }, detail = { null }, onDismiss = {})
-                }
                 PreviewScene.Assistant, PreviewScene.AssistantAnswer -> AssistantBackdrop(onClose = {}) {
                     AssistantCard(
                         state = if (scene == PreviewScene.Assistant) AssistantSamples.offer else AssistantSamples.answered,
@@ -603,7 +583,7 @@ fun HeraldPreview(scene: PreviewScene, dark: Boolean = true, accent: String = DE
                 )
                 PreviewScene.Models, PreviewScene.ModelsAll, PreviewScene.ModelSearch -> Box(Modifier.fillMaxSize()) {
                     SampleChat(ChatSamples.reply)
-                    val settings = AppSettings(showPet = false, glow = glow, starredModels = PageSamples.starredModels, recentModels = PageSamples.recentModels)
+                    val settings = AppSettings(glow = glow, starredModels = PageSamples.starredModels, recentModels = PageSamples.recentModels)
                     CompositionLocalProvider(LocalAppSettings provides settings) {
                         ModelSheet(
                             visible = true,
@@ -642,11 +622,6 @@ fun HeraldPreview(scene: PreviewScene, dark: Boolean = true, accent: String = DE
                 PreviewScene.StartInstruction -> StartInstructionView(
                     text = "I'm on my phone: keep replies short and skip long tables.",
                     onChange = {},
-                    onBack = {},
-                )
-                PreviewScene.ConnectedDevices -> ConnectedDevicesView(
-                    settings = AppSettings(theme = if (dark) ThemeMode.Dark else ThemeMode.Light, glow = glow, pebbleAnswers = true),
-                    onUpdate = {},
                     onBack = {},
                 )
                 PreviewScene.SidebarPages -> SidebarPagesView(
@@ -780,7 +755,6 @@ private fun SampleChat(
         dictation = DictationState(),
         readAloud = readAloud,
         suggestions = emptyList(),
-        sprite = null,
         placeholder = placeholder,
         notice = null,
         actions = remember(composerText) { PreviewChatActions(composerText) },
@@ -791,7 +765,6 @@ private fun SampleChat(
         onAttach = onAttach,
         onDictate = {},
         onVoiceChat = {},
-        onOpenPets = {},
         onViewImage = {},
         onNotice = {},
         place = "homelab",
@@ -831,14 +804,6 @@ private fun ApprovalPreview() = HeraldPreview(PreviewScene.Approval)
 @Composable
 private fun SubagentsPreview() = HeraldPreview(PreviewScene.Subagents)
 
-@Preview(widthDp = 360, heightDp = 800)
-@Composable
-private fun AgentScreenPreview() = HeraldPreview(PreviewScene.AgentScreen)
-
-@Preview(widthDp = 360, heightDp = 800)
-@Composable
-private fun AgentScreenLightPreview() = HeraldPreview(PreviewScene.AgentScreen, dark = false)
-
 @Preview(widthDp = 412, heightDp = 892)
 @Composable
 private fun VoicePreview() = HeraldPreview(PreviewScene.Voice)
@@ -874,10 +839,6 @@ private fun SettingsPreview() = HeraldPreview(PreviewScene.Settings)
 @Preview(widthDp = 412, heightDp = 892)
 @Composable
 private fun StartInstructionPreview() = HeraldPreview(PreviewScene.StartInstruction)
-
-@Preview(widthDp = 412, heightDp = 892)
-@Composable
-private fun ConnectedDevicesPreview() = HeraldPreview(PreviewScene.ConnectedDevices)
 
 @Preview(widthDp = 412, heightDp = 892)
 @Composable

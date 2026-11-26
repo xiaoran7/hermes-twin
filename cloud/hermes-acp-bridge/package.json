@@ -1,0 +1,16 @@
+{
+  "name": "hermes-acp-bridge",
+  "version": "0.1.0",
+  "description": "AgentHub v2.8.9 ACP plugin bridge for Hermes Agent",
+  "author": "Tanner",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "main": "index.mjs",
+  "scripts": {
+    "start": "node index.mjs",
+    "test": "node --test"
+  }
+}

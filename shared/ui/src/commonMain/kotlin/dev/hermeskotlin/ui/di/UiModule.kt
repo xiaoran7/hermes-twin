@@ -4,7 +4,10 @@ import dev.hermeskotlin.core.di.coreModule
 import dev.hermeskotlin.core.di.platformModule
 import dev.hermeskotlin.core.voice.DeviceLock
 import dev.hermeskotlin.ui.AppViewModel
+import dev.hermeskotlin.ui.agenthub.AgentHubViewModel
 import dev.hermeskotlin.ui.bots.BotsViewModel
+import dev.hermeskotlin.ui.phonecontrol.PhoneControlViewModel
+import dev.hermeskotlin.ui.schedule.ScheduleViewModel
 import dev.hermeskotlin.ui.chat.ChatViewModel
 import dev.hermeskotlin.ui.chat.ReplySpeakerSource
 import dev.hermeskotlin.ui.connect.ConnectViewModel
@@ -25,6 +28,8 @@ import dev.hermeskotlin.ui.settings.SettingsViewModel
 import dev.hermeskotlin.ui.signin.SignInViewModel
 import dev.hermeskotlin.core.phone.NoWatchedPlaces
 import dev.hermeskotlin.core.phone.WatchedPlaces
+import dev.hermeskotlin.core.schedule.NoOpScheduleSpoolDrainer
+import dev.hermeskotlin.core.schedule.ScheduleSpoolDrainer
 import org.koin.core.module.dsl.viewModel
 import org.koin.core.module.dsl.viewModelOf
 import org.koin.core.qualifier.named
@@ -49,8 +54,8 @@ val uiModule = module {
     // Spelled out: past 22 parameters viewModelOf has no overload, and the last two are optional.
     viewModel {
         ChatViewModel(
-            get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(),
             get(), get(), get(), get(), get(), get(), get(), get(), get(), get(),
+            get(), get(), get(), get(), get(), get(), get(), get(), get(),
             seen = getOrNull(),
             threads = getOrNull(),
             linkPreviews = get(),
@@ -61,12 +66,11 @@ val uiModule = module {
             readAloudKeepAlive = getOrNull(),
         )
     }
-    // A chat in a window of its own (the desktop's Open in new window), with the host it's handed: the app's one
-    // host holds only the main window's chat.
+    // A chat in a window of its own, with the host it's handed.
     viewModel(named(CHAT_WINDOW)) { params ->
         ChatViewModel(
-            get(), params.get(), get(), get(), get(), get(), get(), get(), get(), get(), get(),
-            get(), get(), get(), get(), get(), get(), get(), get(), get(), get(),
+            get(), params.get(), get(), get(), get(), get(), get(), get(), get(), get(),
+            get(), get(), get(), get(), get(), get(), get(), get(), get(),
             seen = getOrNull(),
             threads = getOrNull(),
             linkPreviews = get(),
@@ -80,6 +84,9 @@ val uiModule = module {
     single { ReplySpeakerSource() }
     // Watched places are the platform's; one without them shows none.
     viewModel { PhoneToolsViewModel(get(), get(), getOrNull<WatchedPlaces>() ?: NoWatchedPlaces) }
+    viewModelOf(::PhoneControlViewModel)
+    viewModel { ScheduleViewModel(get(), get(), getOrNull<ScheduleSpoolDrainer>() ?: NoOpScheduleSpoolDrainer) }
+    viewModelOf(::AgentHubViewModel)
 }
 
 /** The [ChatViewModel] of a chat in its own window, made with that window's `ChatHost` as its parameter. */

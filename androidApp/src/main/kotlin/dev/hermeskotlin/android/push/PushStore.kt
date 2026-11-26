@@ -41,6 +41,21 @@ class PushStore(context: Context) : PushKeys {
 
     override val deviceId: String get() = device().id
 
+    override val server: String
+        get() = NtfyClient.resolveServer(prefs.getString(KEY_SERVER, null))
+
+    @Synchronized
+    override fun setServer(url: String): Boolean {
+        val next = NtfyClient.resolveServer(url)
+        if (server == next) return false
+        prefs.edit {
+            putString(KEY_SERVER, next)
+            remove(KEY_SINCE)
+        }
+        changes.update { it + 1 }
+        return true
+    }
+
     override fun registration(name: String): PushRegistration = device().let { d ->
         PushRegistration(
             deviceId = d.id,
@@ -87,7 +102,7 @@ class PushStore(context: Context) : PushKeys {
             sig = PushCrypto.generateKeyPair(),
             pushTopic = PushCrypto.newTopic(),
             replyTopic = PushCrypto.newTopic(),
-            server = prefs.getString(KEY_SERVER, null) ?: NtfyClient.DEFAULT_SERVER,
+            server = server,
         )
         prefs.edit {
             putString(KEY_ID, fresh.id)
@@ -197,7 +212,7 @@ class PushStore(context: Context) : PushKeys {
             sig = KeyPair(sigPub, PushCrypto.decodePrivate(unwrap(prefs.getString(KEY_SIG, null)!!))),
             pushTopic = prefs.getString(KEY_PUSH_TOPIC, null)!!,
             replyTopic = prefs.getString(KEY_REPLY_TOPIC, null)!!,
-            server = prefs.getString(KEY_SERVER, null) ?: NtfyClient.DEFAULT_SERVER,
+            server = server,
         )
     }
 

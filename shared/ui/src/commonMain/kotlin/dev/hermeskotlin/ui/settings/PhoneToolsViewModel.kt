@@ -50,8 +50,6 @@ class PhoneToolsViewModel(
 
     fun setRingsTalk(on: Boolean) = store.update { it.copy(phoneRingsTalk = on) }
 
-    fun setWatchRings(on: Boolean) = store.update { it.copy(watchRings = on) }
-
     fun setQuietHours(on: Boolean) = store.update { it.copy(quietHours = on) }
 
     fun setQuietFrom(minuteOfDay: Int) = store.update { it.copy(quietFrom = minuteOfDay) }

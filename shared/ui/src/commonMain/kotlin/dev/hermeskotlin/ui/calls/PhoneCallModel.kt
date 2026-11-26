@@ -13,8 +13,8 @@ import dev.hermeskotlin.core.voice.LiveCalls
 import dev.hermeskotlin.core.voice.SpeechPlayer
 import dev.hermeskotlin.core.voice.VoiceKeepAlive
 import dev.hermeskotlin.core.voice.VoiceRecorder
-import dev.hermeskotlin.core.wear.CallChat
-import dev.hermeskotlin.core.wear.WatchRelay
+import dev.hermeskotlin.core.phone.CallChat
+import dev.hermeskotlin.core.phone.CallSessionHost
 import dev.hermeskotlin.ui.voice.VoiceChatState
 import dev.hermeskotlin.ui.voice.VoiceController
 import dev.hermeskotlin.ui.voice.VoicePhase
@@ -52,12 +52,12 @@ data class PickedUpCall(
 
 /**
  * A call for an answer, picked up: Hermes on the line in the chat that rang, without the chat on screen. It's
- * the chat's voice chat (GPT-Live when the profile picked it), held the way a call from the watch is
- * ([WatchRelay.chatForCall]), so it asks its question aloud, takes the spoken answer, and talks on until hung up.
- * An unanswered question goes back to the usual notification by itself once the call is out of sight.
+ * the chat's voice chat, held by [CallSessionHost], so it asks its question aloud, takes the spoken answer,
+ * and talks on until hung up. An unanswered question goes back to the usual notification by itself once the
+ * call is out of sight.
  */
 class PhoneCallModel(
-    private val relay: WatchRelay,
+    private val relay: CallSessionHost,
     private val settings: SettingsStore,
     audio: AudioApi,
     recorder: VoiceRecorder,

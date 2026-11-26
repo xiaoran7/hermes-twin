@@ -43,9 +43,16 @@ class PushSetup(
 
     fun start() {
         scope.launch {
-            combine(connection.state, settings.settings) { state, prefs -> (state is ConnectionState.Connected) to (prefs?.pushAnywhere == true) }
+            combine(connection.state, settings.settings) { state, prefs ->
+                Triple(
+                    state is ConnectionState.Connected,
+                    prefs?.pushAnywhere == true,
+                    NtfyClient.resolveServer(prefs?.ntfyServer),
+                )
+            }
                 .distinctUntilChanged()
-                .collectLatest { (connected, on) ->
+                .collectLatest { (connected, on, server) ->
+                    keys.setServer(server)
                     if (connected) runCatching { cleanUp() }
                     when {
                         !on -> _status.value = PushStatus(State.Off)
@@ -125,6 +132,7 @@ class PushSetup(
                 _status.value = PushStatus(State.Failed, "The gateway's plugin sent unusable keys.")
                 return@withLock
             }
+            keys.setServer(NtfyClient.resolveServer(settings.settings.value?.ntfyServer))
             val reply = api.register(keys.registration(deviceName()))
             val gateway = reply.gateway
             if (!reply.ok || gateway == null) {

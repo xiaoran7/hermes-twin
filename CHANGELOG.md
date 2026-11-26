@@ -1,0 +1,53 @@
+# Changelog
+
+All notable changes to **Hermes Twin** are documented in this file.
+
+## [0.1.2] - 2026-11-26
+
+### Added
+- **Full Bilingual Localization (English / 简体中文)**:
+  - Extracted all 270 UI strings across `AgentHub`, `PhoneControl` (Shizuku VirtualDisplay), and `Schedule` (Solum Notification Triage & Schedule) into `shared/ui/src/commonMain/composeResources/values/strings.xml` and `values-zh-rCN/strings.xml` with 100% key and format-placeholder parity.
+  - Migrated transient ViewModel banners and notices in `AgentHubViewModel`, `PhoneControlViewModel`, and `ScheduleViewModel` to Kyllene's reactive `Words` resource model so switching `Settings -> Language` updates every screen and live banner immediately without restart.
+  - Localized relative schedule date/time formatting (`Today`, `Tomorrow`, `Yesterday` / `今天`, `明天`, `昨天`) and all status badges, dialogs, permission cards, and ledger captions.
+
+## [0.1.1] - 2026-11-26
+
+### Fixed (Adversarial Full-Stack Code Review Remediation — 22 P0 & Core P1 Fixes)
+- **AgentHub Bidirectional Wire Parity (`AgentHub v2.8.9`)**:
+  - Aligned Android `AgentHubClient`, `AgentHubModels`, and Cloud `agenthub_tools.py` with live AgentHub Remote v3: `POST /v3/remote/runners/{runnerId}/commands` with `{ client_cmd_id, hub_session_id, host_generation, command: { action, ... } }` (`send_prompt`, `resolve_approval`, `answer_question`, `interrupt`), `session.binding` & `runner.hello` unwrapping, `cursor` + `payload.event` parsing, monotonic cursor advance, and `truncated` reset.
+  - Hardened `isAllowedPlainHttpHost` (`100.64.0.0/10` Tailnet, strict IPv4/IPv6 parsing, userinfo rejection), added `LifecycleStartEffect` background polling stop, Unicode-safe `<think>`/`<thinking>` parsing, `AnnotatedString` diffs, and bounded `PendingInterventionCard`.
+  - Fixed `cloud/hermes-acp-bridge`: added `session_prefix: "hermes:"` (`hermes:`/`hermes_` stripping), local `initialize` handling preserving lazy `hermes-acp` spawn under 6s metadata polls, `StringDecoder("utf8")` pipe decoding, stale-child listener guards, process-group kill, subpath preservation, `order="latest"` history fetching, and atomic `$PLUGINS_ROOT/installed/hermes/` + `state.json` installation in `deploy/install-hermes-acp-bridge.sh`.
+- **Shizuku VirtualDisplay & StrongBox Biometric Hardening**:
+  - Decoupled `VScreenEventReceiver` `goAsync()` (<3s local record) from async cloud relay, added API 34+ `sentFromPackage` verification + optional `eventSecret` + rate limiting + 48 KB cap.
+  - Added explicit `socketTimeoutMillis` in `VScreenClient` (preventing 10s OkHttp aborts & non-idempotent retries), non-2xx rejection, 4 MiB response cap, `1.2 MB` fetched/inline screenshot cap (`<= 1.6 MB` Base64), `JsonObject`-only recoverable checks, and single-scan `status()`.
+  - Fixed `VScreenConfigStore` cold-start overwrite race, made `VScreenConfig.armed` strictly session-only (`@Transient`), isolated kill-switch `CancellationException` inside `VScreenController.runControlled` (no 75s hang or `PhoneToolsBridge.running` leak), and offloaded `BiometricGuard` KeyStore/ECDSA signing to `Dispatchers.IO` with `Mutex`, `isStateSaved`, and `ON_DESTROY` cancellation guards.
+- **Solum Notification & Schedule Engine**:
+  - Stamped `local_only` immutably inside `TwinNotificationListener` spool files at capture time (plus pre-opt-in spool drain in `ScheduleViewModel`) to close batch-lane history backfill privacy leak.
+  - Fixed `CloudIntakeResult` failure detection + 50-item / 45 KB chunking + offline decision retry, wired `ScheduleSpoolDrainer` (`NotifSpoolDrainer`) into `ScheduleViewModel.syncNow()`, wrapped `TwinNotificationListener.onNotificationPosted` in full `Throwable` guard + background `ExecutorService` + `MessagingStyle`/`BigTextStyle` extraction + `FLAG_GROUP_SUMMARY` drop, prioritized future active events over 500-event cap, persisted fired alarm IDs to prevent ghost duplicate reminders, moved `TwinAlarmScheduler` I/O off Main Thread, and fixed 6 `DeterministicScheduleExtractor` parsing edge cases.
+- **Cloud `hermes-phone-twin`, Self-Hosted `ntfy` Auth, & Deploy**:
+  - Added HTTPS-only `ntfyToken` subscriber auth header support in Android `NtfyClient`, `PushListener`, `SettingsStore`, and `NtfyConfigDialog` (resolving `deny-all` 403 loop with `deploy/ntfy-compose.yml`).
+  - Added `PushApi` `"phone-twin"` toggle/detection guard against upstream `herald-push` overwrite, shared `PhoneToolsBridge.ensurePairedIdentity()` bootstrapper for Schedule & VScreen wake relay, and `PushListener` handling for `schedule_proposal` & `vscreen_wake` pushes.
+  - Added SSRF IP validation on `Device.server`, fixed `store.py:exclusive_lock` re-entrancy deadlock, blocked `..` path traversal in `cron.py`, tightened `trusted_surface()`, synced all 15 fatal VScreen codes + safe `observe(events)` peek-before-consume, refcounted multi-profile `Watcher`, and hardened `deploy/install-hermes-phone-twin.sh` (stage-validate-swap + rollback + `tests/` exclusion).
+
+## [0.1.0] - 2026-11-26
+
+### Added
+- **Android Mobile Shell (`dev.tanner.hermestwin`)**:
+  - Bootstrapped from `Giton22/kyllene` (MIT), stripped desktop/Wear OS/Pebble/WebRTC targets, and rebranded to **Hermes Twin** (`compileSdk 37`, `targetSdk 36`, `minSdk 26`).
+  - Added three dedicated sidebar screens (`PhoneControl`, `Schedule`, `AgentHub`) with full English & Simplified Chinese localization (`values/strings.xml`, `values-zh-rCN/strings.xml`) and updated command palette / navigation tests.
+- **Shizuku VirtualDisplay Background Control & Hardware Biometric Guard**:
+  - Added `VScreenModels`, `VScreenConfigStore`, `VScreenClient` (`/v2/run`, `/v2/ping` port discovery `18765..18774`, same-origin bounded screenshot fetch, recoverable UI error preservation), `VScreenWakeRelay`, and `VScreenController` (fail-closed `armed = false` default + atomic `disarmAndStop` kill-switch).
+  - Added `BiometricGuard` using AndroidKeyStore EC P-256 (StrongBox preferred, TEE fallback) per-use `BiometricPrompt.CryptoObject` signature proofs.
+  - Wired `PhoneTool.VScreenRun` (`phone_vscreen_run`) through `AndroidPhoneTools` -> `AndroidVScreenToolHandler`, plus `VScreenEventReceiver` for `com.kilon.agentvscreen.action.EVENT` wake broadcasts.
+- **Solum-Style Notification Listener & Intelligent Schedule Engine**:
+  - Added `ScheduleModels`, `DeterministicScheduleExtractor` (offline Chinese/English date & time parser), `ScheduleRepository`, `NotificationTriageEngine` (dual-lane urgent/batch routing, 10-minute dedup, split read vs auto-create consent, immutable `local_only` provenance, per-app daily auto-create cap, human-confirmed cloud proposals), and `CommandScheduleCloudTransport` over `PushApi.schedule(...)`.
+  - Added Android edge services: `TwinNotificationListener` (fail-closed policy gate, atomic per-file spool, `.mark` overflow honesty), `NotifSpoolDrainer` (malformed file quarantine to `notif-spool/failed/`, urgent immediate + periodic batch drain), `TwinAlarmScheduler` (persist-before-cancel `alarm-schedule.json`), `TwinAlarmReceiver`, `TwinBootReceiver`, and `SchedulePlatformAccess`.
+  - Added `ScheduleScreen`, `ScheduleTabCards`, `ScheduleSettingsSheet`, and `ScheduleViewModel`.
+- **AgentHub Bidirectional Integration**:
+  - Added Android Remote v3 client (`AgentHubModels`, `AgentHubConfigStore`, `AgentHubClient`, `AgentHubTranscriptFold`, `AgentHubRepository` with 25s single-flight polling and idempotent `client_cmd_id` commands) and Compose screens (`AgentHubScreen`, `AgentHubSessionDetail`, `AgentHubViewModel`).
+  - Added zero-dependency Node ESM AgentHub Runner plugin in `cloud/hermes-acp-bridge/` (`manifest.json` schema v1, `id: "hermes"`) bridging `hermes-acp` + Hermes Gateway HTTP APIs with `agenthub/{probe,discover,models,history}` and zombie-free shutdown.
+- **Cloud Hermes Plugin (`cloud/hermes-phone-twin/`) & Turnkey Deploy Bundle (`deploy/`)**:
+  - Implemented `hermes-phone-twin` with byte-for-byte `herald-push/v1` E2E `ntfy` crypto parity, 3 slim VirtualDisplay tools (`vscreen_launch`, `vscreen_act`, `vscreen_observe` — fixing recoverable UI error / screenshot preservation), wake event relay, Solum schedule proposal tools, and AgentHub tools.
+  - Added `deploy/ntfy-compose.yml`, `deploy/install-hermes-phone-twin.sh`, and `deploy/install-hermes-acp-bridge.sh`.
+- **Governance & Quality**:
+  - Added `AGENTS.md` and `scripts/check-line-limits.py` enforcing `<= 800` lines on all newly authored production source files.

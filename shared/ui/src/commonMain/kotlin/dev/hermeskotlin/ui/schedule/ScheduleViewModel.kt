@@ -1,0 +1,322 @@
+package dev.hermeskotlin.ui.schedule
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import dev.hermeskotlin.core.schedule.CaptureMode
+import dev.hermeskotlin.core.schedule.CaptureState
+import dev.hermeskotlin.core.schedule.NoOpScheduleSpoolDrainer
+import dev.hermeskotlin.core.schedule.NotificationTriageEngine
+import dev.hermeskotlin.core.schedule.ProposalState
+import dev.hermeskotlin.core.schedule.ScheduleCalendarMath
+import dev.hermeskotlin.core.schedule.ScheduleEvent
+import dev.hermeskotlin.core.schedule.ScheduleProposal
+import dev.hermeskotlin.core.schedule.ScheduleRepository
+import dev.hermeskotlin.core.schedule.ScheduleSpoolDrainer
+import dev.hermeskotlin.core.schedule.ScheduleState
+import dev.hermeskotlin.ui.components.localMoment
+import dev.hermeskotlin.ui.inbox.Words
+import dev.hermeskotlin.ui.inbox.words
+import dev.hermeskotlin.ui.resources.*
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlin.time.Clock
+
+/** The three primary surfaces of the Solum notification & schedule screen. */
+enum class ScheduleTab {
+    Upcoming,
+    Proposals,
+    Ledger,
+}
+
+/** Filter chips on the Notification Ledger tab. */
+enum class LedgerFilter {
+    All,
+    NeedsReview,
+    EventCreated,
+    Filtered,
+}
+
+/** App entry displayed in the split-consent settings sheet. */
+data class AppConsentCandidate(
+    val packageName: String,
+    val label: String,
+)
+
+/** Immutable UI state rendered by [ScheduleScreen]. */
+data class ScheduleUiState(
+    val schedule: ScheduleState = ScheduleState(),
+    val selectedTab: ScheduleTab = ScheduleTab.Upcoming,
+    val ledgerFilter: LedgerFilter = LedgerFilter.All,
+    val settingsOpen: Boolean = false,
+    val syncing: Boolean = false,
+    val bannerMessage: Words? = null,
+    val nowEpochMs: Long = 0L,
+    val tzOffsetMinutes: Int = 480,
+) {
+    val activeEvents: List<ScheduleEvent>
+        get() {
+            val todayEpochDay = ScheduleCalendarMath.toCivil(nowEpochMs, tzOffsetMinutes).epochDay
+            return schedule.events
+                .filter {
+                    !it.cancelled &&
+                        ScheduleCalendarMath.toCivil(it.startEpochMs, tzOffsetMinutes).epochDay >= todayEpochDay
+                }
+                .sortedBy { it.startEpochMs }
+        }
+
+    val pendingProposals: List<ScheduleProposal>
+        get() = schedule.proposals.filter { it.state == ProposalState.Pending }
+
+    val decidedProposals: List<ScheduleProposal>
+        get() = schedule.proposals.filter { it.state != ProposalState.Pending }
+
+    val needsReviewCount: Int
+        get() = schedule.captures.count { it.state == CaptureState.NeedsReview || it.state == CaptureState.Queued }
+}
+
+/**
+ * Coordinates [ScheduleRepository], [NotificationTriageEngine], and [ScheduleSpoolDrainer]
+ * for [ScheduleScreen] and [ScheduleSettingsSheet].
+ */
+class ScheduleViewModel(
+    private val repository: ScheduleRepository,
+    private val triageEngine: NotificationTriageEngine,
+    private val spoolDrainer: ScheduleSpoolDrainer = NoOpScheduleSpoolDrainer,
+    private val nowMillis: () -> Long = { Clock.System.now().toEpochMilliseconds() },
+    private val tzOffsetProvider: (Long) -> Int = ::deviceTzOffsetMinutes,
+) : ViewModel() {
+
+    private val _uiState = MutableStateFlow(initialState())
+    val uiState: StateFlow<ScheduleUiState> = _uiState.asStateFlow()
+
+    init {
+        viewModelScope.launch {
+            repository.load()
+        }
+        viewModelScope.launch {
+            repository.state.collect { scheduleState ->
+                val now = nowMillis()
+                _uiState.update { cur ->
+                    cur.copy(
+                        schedule = scheduleState,
+                        nowEpochMs = now,
+                        tzOffsetMinutes = tzOffsetProvider(now),
+                    )
+                }
+            }
+        }
+    }
+
+    fun selectTab(tab: ScheduleTab) {
+        _uiState.update { it.copy(selectedTab = tab) }
+    }
+
+    fun selectLedgerFilter(filter: LedgerFilter) {
+        _uiState.update { it.copy(ledgerFilter = filter) }
+    }
+
+    fun openSettings() {
+        _uiState.update { it.copy(settingsOpen = true) }
+    }
+
+    fun closeSettings() {
+        _uiState.update { it.copy(settingsOpen = false) }
+    }
+
+    fun dismissBanner() {
+        _uiState.update { it.copy(bannerMessage = null) }
+    }
+
+    fun confirmProposal(proposalId: String) {
+        viewModelScope.launch {
+            val now = nowMillis()
+            val tz = tzOffsetProvider(now)
+            val result = triageEngine.decideProposal(proposalId, accept = true, nowEpochMs = now, tzOffsetMinutes = tz)
+            val msg = if (result != null) {
+                words(Res.string.schedule_banner_proposal_confirmed)
+            } else {
+                words(Res.string.schedule_banner_proposal_not_found)
+            }
+            _uiState.update { it.copy(bannerMessage = msg) }
+        }
+    }
+
+    fun dismissProposal(proposalId: String) {
+        viewModelScope.launch {
+            val now = nowMillis()
+            val tz = tzOffsetProvider(now)
+            triageEngine.decideProposal(proposalId, accept = false, nowEpochMs = now, tzOffsetMinutes = tz)
+            _uiState.update { it.copy(bannerMessage = words(Res.string.schedule_banner_proposal_dismissed)) }
+        }
+    }
+
+    fun cancelEvent(eventId: String) {
+        viewModelScope.launch {
+            val cancelled = repository.cancelEvent(eventId, nowMillis())
+            if (cancelled != null) {
+                _uiState.update {
+                    it.copy(bannerMessage = words(Res.string.schedule_banner_event_cancelled, cancelled.title))
+                }
+            }
+        }
+    }
+
+    fun promoteCapture(captureId: String) {
+        viewModelScope.launch {
+            val now = nowMillis()
+            val tz = tzOffsetProvider(now)
+            val created = triageEngine.promoteCaptureToEvent(captureId, nowEpochMs = now, tzOffsetMinutes = tz)
+            val msg = if (created != null) {
+                words(Res.string.schedule_banner_capture_promoted, created.title)
+            } else {
+                words(Res.string.schedule_banner_capture_promote_failed)
+            }
+            _uiState.update { it.copy(bannerMessage = msg) }
+        }
+    }
+
+    fun syncNow() {
+        if (_uiState.value.syncing) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(syncing = true) }
+            try {
+                val now = nowMillis()
+                val tz = tzOffsetProvider(now)
+                val message = if (spoolDrainer === NoOpScheduleSpoolDrainer) {
+                    val local = triageEngine.processLocalQueue(nowEpochMs = now, tzOffsetMinutes = tz)
+                    val cloud = triageEngine.syncWithCloud(nowEpochMs = now, tzOffsetMinutes = tz)
+                    when {
+                        cloud.skippedBecauseDisabled -> words(
+                            Res.string.schedule_banner_sync_local_only,
+                            local.eventsCreated,
+                            local.needsReview,
+                        )
+                        else -> words(
+                            Res.string.schedule_banner_sync_cloud,
+                            local.eventsCreated,
+                            cloud.uploaded,
+                            cloud.proposalsFetched,
+                        )
+                    }
+                } else {
+                    val before = repository.load()
+                    val beforeEvents = before.events.count { !it.cancelled }
+                    val beforePending = before.proposals.count { it.state == ProposalState.Pending }
+                    val drained = spoolDrainer.drainNow(triggerCloudSync = null, tzOffsetMinutes = tz)
+                    val after = repository.state.value
+                    val createdEvents = (after.events.count { !it.cancelled } - beforeEvents).coerceAtLeast(0)
+                    val newPending = (after.proposals.count { it.state == ProposalState.Pending } - beforePending).coerceAtLeast(0)
+                    if (!after.policy.cloudTriageEnabled) {
+                        words(Res.string.schedule_banner_drain_local_only, drained, createdEvents)
+                    } else {
+                        words(Res.string.schedule_banner_drain_cloud, drained, createdEvents, newPending)
+                    }
+                }
+                _uiState.update { it.copy(syncing = false, bannerMessage = message) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val detail: Any = e.message?.takeIf { it.isNotBlank() }
+                    ?: words(Res.string.schedule_banner_check_gateway)
+                _uiState.update {
+                    it.copy(
+                        syncing = false,
+                        bannerMessage = words(Res.string.schedule_banner_sync_failed, detail),
+                    )
+                }
+            }
+        }
+    }
+
+    fun setCaptureMode(mode: CaptureMode) {
+        viewModelScope.launch {
+            repository.updatePolicy { it.copy(captureMode = mode) }
+        }
+    }
+
+    fun setCloudTriageEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            val wasEnabled = repository.load().policy.cloudTriageEnabled
+            if (!wasEnabled && enabled) {
+                val now = nowMillis()
+                val tz = tzOffsetProvider(now)
+                try {
+                    // Drain any pending pre-opt-in spool files while cloudTriageEnabled is still false
+                    // so they are permanently stamped local_only before enabling cloud triage.
+                    spoolDrainer.drainNow(triggerCloudSync = false, tzOffsetMinutes = tz)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // Spool files themselves carry local_only=true; policy update may still proceed safely.
+                }
+            }
+            repository.updatePolicy { it.copy(cloudTriageEnabled = enabled) }
+            val msg = if (enabled) {
+                words(Res.string.schedule_banner_cloud_enabled)
+            } else {
+                words(Res.string.schedule_banner_cloud_disabled)
+            }
+            _uiState.update { it.copy(bannerMessage = msg) }
+        }
+    }
+
+    fun setBatchIntervalMinutes(minutes: Int) {
+        viewModelScope.launch {
+            repository.updatePolicy { it.copy(batchIntervalMinutes = minutes) }
+        }
+    }
+
+    fun setAppCaptureAllowed(packageName: String, allowed: Boolean) {
+        viewModelScope.launch {
+            repository.setAppCaptureAllowed(packageName, allowed)
+        }
+    }
+
+    fun setAppAutoEventAllowed(packageName: String, allowed: Boolean) {
+        viewModelScope.launch {
+            val applied = repository.setAppAutoEventAllowed(packageName, allowed)
+            if (!applied && allowed) {
+                _uiState.update {
+                    it.copy(bannerMessage = words(Res.string.schedule_banner_require_read_first))
+                }
+            }
+        }
+    }
+
+    fun acknowledgeLoss() {
+        viewModelScope.launch {
+            repository.acknowledgeIntakeLoss(nowMillis())
+        }
+    }
+
+    private fun initialState(): ScheduleUiState {
+        val now = nowMillis()
+        return ScheduleUiState(
+            schedule = repository.state.value,
+            nowEpochMs = now,
+            tzOffsetMinutes = tzOffsetProvider(now),
+        )
+    }
+
+    companion object {
+        /** Computes the device's current UTC offset in minutes in pure commonMain via [localMoment]. */
+        fun deviceTzOffsetMinutes(epochMs: Long): Int {
+            val local = localMoment(epochMs)
+            val localAsUtcMs = ScheduleCalendarMath.toEpochMs(
+                year = local.year,
+                month = local.month,
+                day = local.day,
+                hour = local.hour,
+                minute = local.minute,
+                second = 0,
+                tzOffsetMinutes = 0,
+            )
+            val roundedEpochMin = (epochMs / ScheduleCalendarMath.MILLIS_PER_MINUTE) * ScheduleCalendarMath.MILLIS_PER_MINUTE
+            return ((localAsUtcMs - roundedEpochMin) / ScheduleCalendarMath.MILLIS_PER_MINUTE).toInt()
+        }
+    }
+}

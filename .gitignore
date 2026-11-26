@@ -14,3 +14,10 @@ captures/
 # Local release signing (see androidApp/build.gradle.kts)
 keystore.properties
 *.jks
+
+# Python & Node caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+node_modules/
+.venv/

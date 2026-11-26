@@ -116,6 +116,7 @@ import com.composables.icons.lucide.ChevronRight
 import com.composables.icons.lucide.Clock
 import com.composables.icons.lucide.Gauge
 import com.composables.icons.lucide.Globe
+import com.composables.icons.lucide.KeyRound
 import com.composables.icons.lucide.Image
 import com.composables.icons.lucide.Download
 import com.composables.icons.lucide.LayoutGrid
@@ -273,16 +274,15 @@ fun SettingsScreen(
     var sidebarPagesOpen by remember { mutableStateOf(false) }
     // Saveable, and open again after a pick redraws the screens, so a new language shows on the page it was picked on.
     var languageOpen by rememberSaveable { mutableStateOf(LanguagePageReturn.take()) }
-    var connectedDevicesOpen by remember { mutableStateOf(false) }
     // Read again when the App icon page closes, so its row names the icon just applied.
     val appIcons = key(appIconOpen) { rememberAppIcons() }
     val language = rememberLanguageChoice()
     val suggestions by viewModel.suggestions.collectAsStateWithLifecycle()
     LaunchedEffect(gateway, profile) { viewModel.bind(gateway, profile) }
-    PlatformBackHandler(enabled = !checkOpen && !phoneToolsOpen && !appIconOpen && !startInstructionOpen && !callTargetOpen && !languageOpen && !connectedDevicesOpen && !sidebarPagesOpen, onBack = onBack)
+    PlatformBackHandler(enabled = !checkOpen && !phoneToolsOpen && !appIconOpen && !startInstructionOpen && !callTargetOpen && !languageOpen && !sidebarPagesOpen, onBack = onBack)
     // A page opened over Settings takes the keyboard from the search, so nothing typed there lands in a hidden query.
     val focus = LocalFocusManager.current
-    val pageOver = phoneToolsOpen || appIconOpen || startInstructionOpen || callTargetOpen || languageOpen || connectedDevicesOpen || sidebarPagesOpen
+    val pageOver = phoneToolsOpen || appIconOpen || startInstructionOpen || callTargetOpen || languageOpen || sidebarPagesOpen
     LaunchedEffect(pageOver) { if (pageOver) focus.clearFocus() }
     // The desktop lists the sections beside the page; they say here where they start.
     val anchors = remember { mutableStateMapOf<String, Int>() }
@@ -314,7 +314,6 @@ fun SettingsScreen(
         language = appLanguage(language.picked),
         onOpenLanguage = { languageOpen = true },
         onOpenStartInstruction = { startInstructionOpen = true },
-        onOpenConnectedDevices = { connectedDevicesOpen = true },
         onOpenSidebarPages = { sidebarPagesOpen = true },
         suggestions = suggestions,
         onInstallSuggestions = viewModel::installSuggestions,
@@ -331,9 +330,6 @@ fun SettingsScreen(
             onChange = { text -> viewModel.update { it.copy(startInstruction = text) } },
             onBack = { startInstructionOpen = false },
         )
-    }
-    if (connectedDevicesOpen) {
-        ConnectedDevicesScreen(settings, onUpdate = viewModel::update, onBack = { connectedDevicesOpen = false })
     }
     if (appIconOpen) AppIconScreen(onBack = { appIconOpen = false })
     if (sidebarPagesOpen) SidebarPagesScreen(settings, viewModel::update, onBack = { sidebarPagesOpen = false })
@@ -423,7 +419,6 @@ internal fun SettingsView(
     language: AppLanguage? = null,
     onOpenLanguage: () -> Unit = {},
     onOpenStartInstruction: () -> Unit = {},
-    onOpenConnectedDevices: () -> Unit = {},
     onOpenSidebarPages: () -> Unit = {},
     /** Where the Next Prompt plugin behind Suggested replies stands on the gateway. */
     suggestions: SuggestionsPlugin = SuggestionsPlugin.Checking,
@@ -671,14 +666,6 @@ internal fun SettingsView(
                     )
                     Divider()
                     SwitchRow(
-                        title = stringResource(Res.string.settings_show_pet),
-                        detail = stringResource(Res.string.settings_show_pet_detail),
-                        checked = settings.showPet,
-                        onCheckedChange = { on -> onUpdate { it.copy(showPet = on) } },
-                        icon = Lucide.Cat,
-                    )
-                    Divider()
-                    SwitchRow(
                         title = stringResource(Res.string.settings_link_previews),
                         detail = stringResource(Res.string.settings_link_previews_detail),
                         checked = settings.showLinkPreviews,
@@ -872,6 +859,37 @@ internal fun SettingsView(
                         onCheckedChange = { on -> if (on) installAsked = true else onPushAnywhere(false) },
                         icon = Lucide.Globe,
                     )
+                    if (!isDesktop) {
+                        var ntfyConfigOpen by remember { mutableStateOf(false) }
+                        if (ntfyConfigOpen) {
+                            NtfyConfigDialog(
+                                visible = true,
+                                currentServer = settings.ntfyServer,
+                                currentToken = settings.ntfyToken,
+                                onDismiss = { ntfyConfigOpen = false },
+                                onSave = { server, token ->
+                                    ntfyConfigOpen = false
+                                    onUpdate { it.copy(ntfyServer = server, ntfyToken = token) }
+                                },
+                            )
+                        }
+                        Divider()
+                        NavRow(
+                            title = stringResource(Res.string.settings_ntfy_title),
+                            detail = when {
+                                settings.ntfyServer.isBlank() && settings.ntfyToken.isBlank() ->
+                                    stringResource(Res.string.settings_ntfy_detail_default)
+                                settings.ntfyToken.isNotBlank() ->
+                                    stringResource(
+                                        Res.string.settings_ntfy_detail_authed,
+                                        settings.ntfyServer.ifBlank { "https://ntfy.sh" },
+                                    )
+                                else -> settings.ntfyServer
+                            },
+                            icon = Lucide.KeyRound,
+                            onClick = { ntfyConfigOpen = true },
+                        )
+                    }
                     val pushUpdate = push.update
                     if (settings.pushAnywhere && pushUpdate != null) {
                         Divider()
@@ -891,20 +909,13 @@ internal fun SettingsView(
                     }
                 }
 
-                // Both are the phone's own: its tools and its lock.
+                // Phone tools.
                 if (!isDesktop) Section(stringResource(Res.string.settings_section_phone)) {
                     NavRow(
                         title = stringResource(Res.string.settings_phone_tools),
                         detail = phoneToolsSummary(settings),
                         icon = Lucide.Smartphone,
                         onClick = onOpenPhoneTools,
-                    )
-                    Divider()
-                    NavRow(
-                        title = stringResource(Res.string.settings_connected_devices),
-                        detail = connectedDevicesSummary(settings),
-                        icon = Lucide.Watch,
-                        onClick = onOpenConnectedDevices,
                     )
                 }
 

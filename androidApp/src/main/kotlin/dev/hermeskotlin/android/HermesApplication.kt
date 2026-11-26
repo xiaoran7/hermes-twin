@@ -9,24 +9,18 @@ import dev.hermeskotlin.android.notify.ChatNotifications
 import dev.hermeskotlin.android.notify.ChatNotifier
 import dev.hermeskotlin.android.notify.RoomNotifier
 import dev.hermeskotlin.android.notify.VoiceCallKeeper
-import dev.hermeskotlin.android.notify.WatchNotifier
 import dev.hermeskotlin.android.phone.PhoneConfirmations
 import dev.hermeskotlin.android.notify.notifyModule
 import dev.hermeskotlin.android.phone.Geofences
 import dev.hermeskotlin.android.push.PushListener
-import dev.hermeskotlin.android.pebble.PebbleApps
-import dev.hermeskotlin.android.pebble.PebbleRequests
-import dev.hermeskotlin.android.pebble.PebbleRinger
-import dev.hermeskotlin.android.wear.WatchAccentSync
-import dev.hermeskotlin.android.wear.WatchRinger
-import dev.hermeskotlin.android.wear.WearRequests
-import dev.hermeskotlin.android.wear.wearModule
+import dev.hermeskotlin.android.solum.NotifSpoolDrainer
+import dev.hermeskotlin.android.solum.TwinAlarmReceiver
 import dev.hermeskotlin.core.connection.GatewayConnection
+import dev.hermeskotlin.core.phone.CallSessionHost
 import dev.hermeskotlin.core.phone.PhoneToolsBridge
 import dev.hermeskotlin.core.push.PushSetup
 import dev.hermeskotlin.core.settings.AppLockTimer
 import dev.hermeskotlin.core.settings.SettingsStore
-import dev.hermeskotlin.core.wear.WatchRelay
 import dev.hermeskotlin.ui.applyAppLanguage
 import dev.hermeskotlin.ui.di.sharedModules
 import dev.hermeskotlin.ui.handOverStoredLanguage
@@ -61,26 +55,19 @@ class HermesApplication : Application() {
         super.onCreate()
         val koin = startKoin {
             androidContext(this@HermesApplication)
-            modules(sharedModules + notifyModule + wearModule)
+            modules(sharedModules + notifyModule)
         }.koin
-        // Before anything the Pebble app hands over is read: only the picked Pebble app is heard.
-        PebbleApps.choose(this, koin.get())
         slowHeartbeatWhenUnused(koin.get(), koin.get(), koin.get(), koin.get(), koin.get())
-        koin.get<WearRequests>().start()
-        koin.get<PebbleRequests>().start()
-        koin.get<WatchRinger>().start()
-        // Wear OS watches and Pebbles ring along with the phone.
-        koin.get<ChatNotifications>().alsoRings = ChatNotifications.AllRings(listOf(koin.get<WatchRinger>(), koin.get<PebbleRinger>()))
-        koin.get<WatchAccentSync>().start()
         koin.get<ChatNotifier>().start()
         koin.get<BotNotifier>().start()
         koin.get<RoomNotifier>().start()
-        koin.get<WatchNotifier>().start()
         koin.get<PushSetup>().start()
         koin.get<PushListener>().start()
         koin.get<PhoneToolsBridge>().start()
         // Android forgets proximity alerts on a restart; a restart or an update wakes Herald to arm them again.
         koin.get<Geofences>().start()
+        TwinAlarmReceiver.ensureChannel(this)
+        koin.get<NotifSpoolDrainer>().start()
         followLanguageSetting(koin.get(), koin.get())
     }
 
@@ -94,12 +81,12 @@ class HermesApplication : Application() {
         connection: GatewayConnection,
         visibility: AppVisibility,
         voice: VoiceCallKeeper,
-        watch: WatchRelay,
+        calls: CallSessionHost,
         scope: CoroutineScope,
     ) {
         scope.launch(Dispatchers.Main.immediate) {
-            combine(visibility.visible, visibility.assistant, voice.held, watch.busy) { inSight, panel, talking, watchTurn ->
-                !(inSight || panel || talking || watchTurn)
+            combine(visibility.visible, visibility.assistant, voice.held, calls.busy) { inSight, panel, talking, onCall ->
+                !(inSight || panel || talking || onCall)
             }
                 .distinctUntilChanged()
                 .collectLatest { idle ->
@@ -145,5 +132,6 @@ class HermesApplication : Application() {
             get<ChatNotifications>().createChannels()
             get<PhoneConfirmations>().createChannel()
         }
+        TwinAlarmReceiver.ensureChannel(this)
     }
 }

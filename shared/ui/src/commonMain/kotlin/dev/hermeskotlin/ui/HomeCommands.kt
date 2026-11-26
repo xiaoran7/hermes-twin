@@ -14,6 +14,7 @@ import com.composables.icons.lucide.AppWindow
 import com.composables.icons.lucide.Blocks
 import com.composables.icons.lucide.Bot
 import com.composables.icons.lucide.CalendarClock
+import com.composables.icons.lucide.CalendarDays
 import com.composables.icons.lucide.ChartColumn
 import com.composables.icons.lucide.Ellipsis
 import com.composables.icons.lucide.Gauge
@@ -24,12 +25,14 @@ import com.composables.icons.lucide.Keyboard
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.MessageSquare
 import com.composables.icons.lucide.MessagesSquare
+import com.composables.icons.lucide.MonitorSmartphone
 import com.composables.icons.lucide.Moon
 import com.composables.icons.lucide.Pin
 import com.composables.icons.lucide.Puzzle
 import com.composables.icons.lucide.Search
 import com.composables.icons.lucide.Settings
 import com.composables.icons.lucide.SlidersHorizontal
+import com.composables.icons.lucide.Smartphone
 import com.composables.icons.lucide.Sparkles
 import com.composables.icons.lucide.SquarePen
 import com.composables.icons.lucide.SquareTerminal
@@ -147,6 +150,9 @@ private val PAGE_ICONS = listOf(
     SidebarPage.Chats to Lucide.MessagesSquare,
     SidebarPage.Bots to Lucide.Bot,
     SidebarPage.Inbox to Lucide.Inbox,
+    SidebarPage.PhoneControl to Lucide.Smartphone,
+    SidebarPage.Schedule to Lucide.CalendarDays,
+    SidebarPage.AgentHub to Lucide.MonitorSmartphone,
     SidebarPage.Scheduled to Lucide.CalendarClock,
     SidebarPage.Archived to Lucide.Archive,
     SidebarPage.Capabilities to Lucide.Wrench,

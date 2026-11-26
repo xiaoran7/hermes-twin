@@ -1,9 +1,12 @@
 package dev.hermeskotlin.android.push
 
+import android.content.Context
 import android.util.Log
 import dev.hermeskotlin.android.notify.AppVisibility
 import dev.hermeskotlin.android.notify.BotNotifier
 import dev.hermeskotlin.android.notify.ChatNotifications
+import dev.hermeskotlin.android.solum.NotifSpoolDrainer
+import dev.hermeskotlin.android.solum.TwinAlarmReceiver
 import dev.hermeskotlin.core.bots.Bot
 import dev.hermeskotlin.core.bots.BotMeta
 import dev.hermeskotlin.core.connection.ConnectionState
@@ -20,6 +23,7 @@ import dev.hermeskotlin.core.push.PushCrypto
 import dev.hermeskotlin.core.push.PushDirection
 import dev.hermeskotlin.core.push.PushGuard
 import dev.hermeskotlin.core.push.PushMessage
+import dev.hermeskotlin.core.schedule.NotificationTriageEngine
 import dev.hermeskotlin.core.settings.SettingsStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -42,6 +46,7 @@ import kotlinx.serialization.json.JsonPrimitive
  * verifies against a gateway key pinned at registration, it decrypts, and it is fresh and new.
  */
 class PushListener(
+    private val context: Context,
     private val store: PushStore,
     private val ntfy: NtfyClient,
     private val settings: SettingsStore,
@@ -52,6 +57,7 @@ class PushListener(
     private val gateways: GatewayRepository,
     private val phoneTools: PhoneToolsBridge,
     private val inbox: InboxStore,
+    private val triageEngine: NotificationTriageEngine,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val guard = PushGuard(PushMessage.MAX_AGE_G2P_SECONDS) { System.currentTimeMillis() / 1000 }
@@ -59,20 +65,23 @@ class PushListener(
     fun start() {
         scope.launch {
             withContext(Dispatchers.IO) { guard.remember(store.seen) }
-            combine(settings.settings, store.changes) { prefs, _ -> prefs?.pushAnywhere == true && store.gateway() != null }
+            combine(settings.settings, store.changes) { prefs, _ ->
+                Pair(prefs?.pushAnywhere == true && store.gateway() != null, prefs?.ntfyToken.orEmpty())
+            }
                 .distinctUntilChanged()
-                .collectLatest { listen -> if (listen) listen() }
+                .collectLatest { (listen, token) -> if (listen) listen(token) }
         }
     }
 
-    private suspend fun listen() {
+    private suspend fun listen(authToken: String) {
         var failures = 0
         while (true) {
             val started = System.currentTimeMillis()
             try {
                 // Inside the try: a keystore that stumbles for a moment is retried like a dropped stream.
                 val device = withContext(Dispatchers.IO) { store.device() }
-                ntfy.subscribe(device.server, device.pushTopic, store.sinceSeconds).collect { event -> receive(device, event) }
+                ntfy.subscribe(device.server, device.pushTopic, store.sinceSeconds, authToken = authToken)
+                    .collect { event -> receive(device, event) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -103,7 +112,42 @@ class PushListener(
             // backlog read after a restart) is past its time and doesn't ring.
             PushMessage.PHONE_CALL -> phoneTools.ring(message)
             PushMessage.CRON_RUN -> showCronRun(message, gatewayUrl ?: return)
+            PushMessage.SCHEDULE_PROPOSAL -> handleScheduleProposal(message)
+            PushMessage.VSCREEN_WAKE -> handleVScreenWake(message)
         }
+    }
+
+    private fun handleScheduleProposal(message: PushMessage) {
+        val title = message.title?.trim()?.takeIf { it.isNotEmpty() } ?: "新日程提议待确认"
+        val body = buildString {
+            message.startIso?.takeIf { it.isNotBlank() }?.let { append(it) }
+            val text = message.text?.trim().orEmpty()
+            if (text.isNotEmpty()) {
+                if (isNotEmpty()) append(" · ")
+                append(text.take(180))
+            }
+        }.ifBlank { "云端 Hermes 生成了一条日程建议，请打开日程页确认。" }
+        val notifId = (message.proposalId ?: message.id).hashCode() and 0x7fff_ffff
+        TwinAlarmReceiver.postAlert(context, notifId, title, body)
+        if (connection.state.value is ConnectionState.Connected) {
+            scope.launch(Dispatchers.IO) {
+                runCatching {
+                    triageEngine.syncWithCloud(tzOffsetMinutes = NotifSpoolDrainer.currentTzOffsetMinutes())
+                }
+            }
+        }
+    }
+
+    private fun handleVScreenWake(message: PushMessage) {
+        val summary = message.text?.trim()?.takeIf { it.isNotEmpty() }
+            ?: message.name?.trim()?.takeIf { it.isNotEmpty() }
+            ?: return
+        val title = when (message.kind?.lowercase()) {
+            "handback", "user_takeover" -> "后台虚拟屏需要人工接管"
+            else -> "后台虚拟屏唤醒通知"
+        }
+        val notifId = ("vscreen:" + (message.seq ?: message.id)).hashCode() and 0x7fff_ffff
+        TwinAlarmReceiver.postAlert(context, notifId, title, summary.take(200))
     }
 
     /**

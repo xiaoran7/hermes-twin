@@ -1,0 +1,64 @@
+# Self-hosted ntfy service for Hermes Phone Twin on your server.
+# Loopback-only (127.0.0.1:8095), proxied via OpenResty HTTPS (8443 -> CF).
+# IMPORTANT: Deploy independently; NEVER restart magpie.service!
+#
+# First-time ACL & token provisioning (run once after `docker compose up -d`):
+#   1. Create dedicated publisher (Hermes cloud plugin) & subscriber (Android phone) accounts:
+#        docker exec -it hermes-twin-ntfy ntfy user add hermes-publisher
+#        docker exec -it hermes-twin-ntfy ntfy user add android-subscriber
+#   2. Grant least-privilege wildcard topic access on `hp-*` (herald-push/v1 topics):
+#        docker exec -it hermes-twin-ntfy ntfy access hermes-publisher 'hp-*' write-only
+#        docker exec -it hermes-twin-ntfy ntfy access android-subscriber 'hp-*' read-only
+#   3. Mint revocable Bearer tokens (avoid sharing passwords in env/app config):
+#        docker exec -it hermes-twin-ntfy ntfy token add --label="hermes-phone-twin" hermes-publisher
+#        docker exec -it hermes-twin-ntfy ntfy token add --label="android-phone-twin" android-subscriber
+#   4. Configure the publisher token as HERMES_TWIN_NTFY_TOKEN (or `ntfy_auth_token` in plugin config)
+#      and the subscriber token in the Hermes Twin Android app's self-hosted ntfy settings.
+
+services:
+  ntfy:
+    image: binwiederhier/ntfy:v2.11.0
+    container_name: hermes-twin-ntfy
+    command:
+      - serve
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      - TZ=UTC
+      - NTFY_BEHIND_PROXY=true
+      - NTFY_PROXY_TRUSTED_HOSTS=127.0.0.1/32
+      - NTFY_BASE_URL=${NTFY_BASE_URL:-https://ntfy.example.com}
+      - NTFY_CACHE_FILE=/var/cache/ntfy/cache.db
+      - NTFY_CACHE_DURATION=24h
+      - NTFY_AUTH_FILE=/var/lib/ntfy/user.db
+      - NTFY_AUTH_DEFAULT_ACCESS=deny-all
+      - NTFY_ENABLE_LOGIN=true
+      - NTFY_ENABLE_SIGNUP=false
+      # herald-push/v1 envelopes are <=4KB text bodies and never upload attachments.
+      - NTFY_ATTACHMENT_TOTAL_SIZE_LIMIT=0
+      - NTFY_ATTACHMENT_FILE_SIZE_LIMIT=0
+      - NTFY_KEEPALIVE_INTERVAL=45s
+    ports:
+      # Loopback only — zero external ports exposed directly on the host.
+      - "127.0.0.1:8095:80"
+    volumes:
+      - /opt/prod/data/ntfy/cache:/var/cache/ntfy
+      - /opt/prod/data/ntfy/lib:/var/lib/ntfy
+    mem_limit: 128m
+    memswap_limit: 128m
+    deploy:
+      resources:
+        limits:
+          memory: 128M
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --tries=1 http://127.0.0.1:80/v1/health -O - | grep -q '\"healthy\":true' || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    restart: unless-stopped

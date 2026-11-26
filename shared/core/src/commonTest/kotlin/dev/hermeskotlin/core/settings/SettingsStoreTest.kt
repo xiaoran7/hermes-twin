@@ -83,21 +83,16 @@ class SettingsStoreTest {
     }
 
     @Test
-    fun aPebbleTalksButAnswersOnlyOnceAllowedAndNotWhileSwitchedOff() = runTest {
+    fun customNtfyServerIsRememberedAndDefaultsToBlank() = runTest {
         val disk = InMemoryKeyValueStore()
-        // Settings saved before the Pebble existed.
         disk.put("settings.v1", """{"theme":"Dark"}""")
         val first = SettingsStore(disk, backgroundScope)
-        val before = first.settings.filterNotNull().first()
-        assertEquals(true, before.pebble)
-        assertEquals(false, before.answersOnPebble)
+        assertEquals("", first.settings.filterNotNull().first().ntfyServer)
 
-        first.update { it.copy(pebbleAnswers = true) }
+        first.update { it.copy(ntfyServer = "https://ntfy.example.com") }
         advanceUntilIdle()
-        val allowed = SettingsStore(disk, backgroundScope).settings.filterNotNull().first()
-        assertEquals(true, allowed.answersOnPebble)
-        // Switched off, the watch answers nothing, whatever answering there says.
-        assertEquals(false, allowed.copy(pebble = false).answersOnPebble)
+        val restored = SettingsStore(disk, backgroundScope).settings.filterNotNull().first()
+        assertEquals("https://ntfy.example.com", restored.ntfyServer)
     }
 
     @Test

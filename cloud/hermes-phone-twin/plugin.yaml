@@ -1,0 +1,93 @@
+name: phone-twin
+label: Hermes Phone Twin
+version: 0.8.0
+manifest_version: 2
+requires_hermes: ">=0.21.5"
+description: >
+  Cloud companion plugin for Hermes Phone Twin. Preserves full herald-push/v1 end-to-end encrypted
+  ntfy push & Kyllene phone tool compatibility (evolved from Giton22/hermes-herald-push), adds
+  self-hosted ntfy support, 3 slim Shizuku VirtualDisplay tools with recoverable-UI screenshot
+  preservation, VScreen wake event relay, human-confirmed Solum notification triage & schedule
+  proposals, and AgentHub remote session control.
+author: Tanner
+homepage: https://github.com/Giton22/hermes-herald-push
+license: MIT
+python_dependencies:
+  - cryptography
+  - httpx
+provides_tools:
+  - phone_battery
+  - phone_network
+  - phone_sound
+  - phone_alarm
+  - phone_screen_time
+  - phone_open
+  - phone_clipboard
+  - phone_location
+  - phone_geofence
+  - phone_calendar
+  - phone_contacts
+  - phone_health
+  - phone_call_me
+  - phone_show_ui
+  - phone_screen_launch
+  - phone_screen_act
+  - phone_screen_observe
+  - phone_notifications_triage
+  - phone_schedule_propose
+  - phone_schedule_list
+  - agenthub_list_sessions
+  - agenthub_read_session
+  - agenthub_send_prompt
+  - agenthub_approve
+config_schema:
+  enabled:
+    type: bool
+    default: true
+    label: Send notifications
+    description: Push this bot's new messages to registered phones. Each profile has its own switch.
+  ntfy_url:
+    type: str
+    default: "https://ntfy.sh"
+    label: Self-hosted ntfy base URL
+    description: Optional self-hosted ntfy origin (overridden by HERMES_TWIN_NTFY_URL when set).
+  ntfy_auth_token:
+    type: secret
+    label: ntfy Bearer token
+    description: Optional Bearer token for private self-hosted ntfy instances (or HERMES_TWIN_NTFY_TOKEN).
+  ntfy_basic_auth:
+    type: secret
+    label: ntfy Basic credentials
+    description: Optional user:password for Basic auth on private ntfy instances (or HERMES_TWIN_NTFY_BASIC_AUTH).
+  vscreen_url:
+    type: str
+    default: ""
+    label: Agent-VScreen direct HTTP URL
+    description: Optional Tailscale Agent-VScreen origin, e.g. http://100.x.x.x:18765 (or HERMES_TWIN_VSCREEN_URL).
+  vscreen_token:
+    type: secret
+    label: Agent-VScreen Bearer token
+    description: Bearer token for direct Agent-VScreen /v2/run requests (or HERMES_TWIN_VSCREEN_TOKEN).
+  vscreen_session:
+    type: str
+    default: "default"
+    label: Default VScreen session
+    description: Default X-VScreen-Session header value for VirtualDisplay operations.
+  agenthub_api_url:
+    type: str
+    default: "http://127.0.0.1:3101"
+    label: AgentHub API URL
+    description: Base URL for the AgentHub Gateway API (or AGENTHUB_API_URL).
+  agenthub_api_token:
+    type: secret
+    label: AgentHub Bearer token
+    description: Bearer token for AgentHub Gateway API requests (or AGENTHUB_API_TOKEN). Fail-closed when unset.
+  agenthub_cf_client_id:
+    type: str
+    default: ""
+    label: AgentHub Cloudflare Access Client ID
+    description: Optional CF-Access-Client-Id header sent only over HTTPS (or AGENTHUB_CF_CLIENT_ID).
+  agenthub_cf_client_secret:
+    type: secret
+    label: AgentHub Cloudflare Access Client Secret
+    description: Optional CF-Access-Client-Secret header sent only over HTTPS (or AGENTHUB_CF_CLIENT_SECRET).

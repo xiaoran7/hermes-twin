@@ -114,8 +114,6 @@ sealed interface SlashRoute {
     data object Profile : SlashRoute
     data object Handoff : SlashRoute
     data object Skin : SlashRoute
-    data object Journey : SlashRoute
-    data object Pet : SlashRoute
     data object Voice : SlashRoute
     data object Usage : SlashRoute
 
@@ -168,8 +166,6 @@ sealed interface SlashRoute {
             "profile" to Profile,
             "handoff" to Handoff,
             "skin" to Skin,
-            "journey" to Journey,
-            "pet" to Pet,
             "voice" to Voice,
             "usage" to Usage,
             "rollback" to Rollback,
@@ -182,9 +178,6 @@ sealed interface SlashRoute {
             "commands" to "help",
             "compact" to "compress",
             "fork" to "branch",
-            "learning" to "journey",
-            "memory-graph" to "journey",
-            "pets" to "pet",
             // The TUI's and Desktop's name for /bg; the catalog may not list it as an alias.
             "background" to "bg",
         )
@@ -196,7 +189,6 @@ sealed interface SlashRoute {
         private val DESKTOP_ONLY = buildMap {
             put("wake", "%s listens on the gateway computer's microphone, a Desktop feature.")
             put("browser", "%s connects a browser on the gateway computer, so it only works from Desktop there.")
-            listOf("hatch", "generate-pet").forEach { put(it, "Hatching a new pet takes Desktop's generator for now; adopt one with /pet.") }
             listOf("density", "details", "logs", "mouse").forEach { put(it, "%s only works in the terminal.") }
         }
     }

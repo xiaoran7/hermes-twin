@@ -18,13 +18,8 @@ kotlin {
         withHostTest {}
     }
 
-    // iOS targets are added here once the Android app is in shape.
-
-    // The desktop app (experimental).
-    jvm()
-
     sourceSets {
-        // What Android and the desktop share: the JDK's crypto, text and time, jsoup and OkHttp.
+        // Shared JVM helpers (JDK crypto, text, time, jsoup, OkHttp) wired into Android.
         val jvmShared by creating {
             dependsOn(commonMain.get())
             dependencies {
@@ -34,31 +29,12 @@ kotlin {
             }
         }
         androidMain.get().dependsOn(jvmShared)
-        jvmMain.get().dependsOn(jvmShared)
         val jvmSharedTest by creating { dependsOn(commonTest.get()) }
         getByName("androidHostTest").dependsOn(jvmSharedTest)
-        jvmTest.get().dependsOn(jvmSharedTest)
-        jvmMain.dependencies {
-            implementation(libs.sqlite.bundled)
-            implementation(libs.jna.platform)
-            implementation(libs.desktop.webrtc)
-            implementation(libs.dbus.core)
-            if (System.getProperty("os.name").startsWith("Linux")) {
-                val classifier = when (System.getProperty("os.arch")) {
-                    "amd64", "x86_64" -> "linux-x86_64"
-                    "aarch64" -> "linux-aarch64"
-                    else -> null
-                }
-                classifier?.let { runtimeOnly("${libs.desktop.webrtc.get()}:$it") }
-                implementation(libs.dbus.unix)
-                implementation(libs.junixsocket.common)
-                runtimeOnly(libs.junixsocket.native)
-            }
-        }
+
         commonMain.dependencies {
             api(libs.kotlinx.coroutines.core)
             api(libs.kotlinx.serialization.json)
-            api(projects.shared.wearlink)
             implementation(libs.ktor.client.core)
             implementation(libs.ktor.client.content.negotiation)
             implementation(libs.ktor.client.websockets)
@@ -72,7 +48,6 @@ kotlin {
             implementation(libs.markdown.parser)
             implementation(libs.koin.android)
             implementation(libs.androidx.core.ktx)
-            implementation(libs.webrtc.android)
         }
         commonTest.dependencies {
             implementation(libs.kotlin.test)
@@ -84,7 +59,6 @@ kotlin {
 
 dependencies {
     add("kspAndroid", libs.room.compiler)
-    add("kspJvm", libs.room.compiler)
 }
 
 room {

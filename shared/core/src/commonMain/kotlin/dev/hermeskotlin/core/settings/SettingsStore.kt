@@ -92,8 +92,6 @@ data class AppSettings(
     val showTimestamps: Boolean = true,
     /** Long lines in code blocks wrap; off, a block scrolls sideways. */
     val wrapCode: Boolean = false,
-    /** Show the profile's pet (when the gateway has one on) above the composer. */
-    val showPet: Boolean = true,
     /** Automatically fetch linked webpages and thumbnails; off until the user opts in. */
     val showLinkPreviews: Boolean = false,
     /** The gateway's Next Prompt plugin's suggested next message, over the composer once a turn ends. */
@@ -141,6 +139,10 @@ data class AppSettings(
      * The one thing that keeps Herald up in the background, with a quiet notification.
      */
     val pushAnywhere: Boolean = false,
+    /** Custom self-hosted ntfy server URL (`https://host[:port]`); blank falls back to `https://ntfy.sh`. */
+    val ntfyServer: String = "",
+    /** Optional subscriber Bearer token (or explicit `Basic ...` / `Bearer ...` header) for private self-hosted ntfy. */
+    val ntfyToken: String = "",
     /** The agent may use tools on this phone ([phoneToolsOn]); off, none of them, whatever their own switches say. */
     val phoneTools: Boolean = false,
     /** The phone tools switched on, by gateway name (`PhoneTool.id`). Each starts off. */
@@ -152,23 +154,6 @@ data class AppSettings(
     val phoneRings: Boolean = false,
     /** Answering such a call puts Hermes on the line to ask it aloud, with no chat on screen; off, Answer opens the chat. */
     val phoneRingsTalk: Boolean = true,
-    /**
-     * Such a call rings Herald on the watch too, where answering puts Hermes on the line in a live call. Only when the
-     * gateway talks live, since the watch has no chat to open instead.
-     */
-    val watchRings: Boolean = true,
-    /**
-     * Herald talks to its Pebble watchapp. Off, the watchapp is told so and nothing goes to it: no turns, no rings,
-     * no requests.
-     */
-    val pebble: Boolean = true,
-    /**
-     * Approvals and questions can be answered on a Pebble, as they come or when it rings. Off by default: a watch's
-     * answer doesn't ask for the phone's unlock. Off, the Pebble says to answer on the phone.
-     */
-    val pebbleAnswers: Boolean = false,
-    /** What the Pebble's hold-Select menu offers to ask with a press, in order (Settings → Connected devices). */
-    val pebblePrompts: List<String> = DEFAULT_PEBBLE_PROMPTS,
     /**
      * Nothing rings from [quietFrom] to [quietUntil], minutes into the day on this phone's clock: the agent's calls
      * don't get through, and an approval or a question is the usual notification (see `quietNow`).
@@ -210,12 +195,6 @@ data class AppSettings(
     /** Desktop: the sidebar's width in dp, as its edge was last dragged to. */
     val sidebarWidth: Int = 304,
 )
-
-/** The Pebble's prompts until they're edited. */
-val DEFAULT_PEBBLE_PROMPTS = listOf("Summarize my day", "What's running?", "What needs my attention?")
-
-/** Approvals and questions are answered on a Pebble: its switch is on, and so is answering there. */
-val AppSettings.answersOnPebble: Boolean get() = pebble && pebbleAnswers
 
 /** Where [AppSettings.lastProjects] keeps [gateway]'s project for [profile] (null: the launch profile). */
 fun lastProjectKey(gateway: GatewayUrl, profile: String?): String = gateway.value + (profile?.let { "#$it" } ?: "")

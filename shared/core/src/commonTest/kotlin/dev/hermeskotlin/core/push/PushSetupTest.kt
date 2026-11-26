@@ -48,8 +48,16 @@ class PushSetupTest {
         var id = 1
         var pin: Pair<String, PushGateway>? = null
         val retiredIds = mutableMapOf<String, Set<String>>()
+        private var currentServer: String = NtfyClient.DEFAULT_SERVER
+        override val server: String get() = currentServer
+        override fun setServer(url: String): Boolean {
+            val resolved = NtfyClient.resolveServer(url)
+            if (resolved == currentServer) return false
+            currentServer = resolved
+            return true
+        }
         override val deviceId: String get() = "device-$id"
-        override fun registration(name: String) = PushRegistration(deviceId, name, "https://ntfy.sh", "hp-a", "hp-b", "E", "S")
+        override fun registration(name: String) = PushRegistration(deviceId, name, currentServer, "hp-a", "hp-b", "E", "S")
         override fun pinned(gatewayUrl: String) = pin?.takeIf { it.first == gatewayUrl }?.second
         override fun accepts(keys: PushGateway) = acceptsAll
         override fun pin(gatewayUrl: String, keys: PushGateway) {
@@ -95,6 +103,7 @@ class PushSetupTest {
         var profileListFails = false
         val calls = mutableListOf<JsonObject>()
         val registered = mutableSetOf<String>()
+        val registeredServers = mutableListOf<String>()
 
         /** When set, the next `info` waits for it: keeps PushSetup's lock busy. */
         var holdInfo: CompletableDeferred<Unit>? = null
@@ -197,7 +206,9 @@ class PushSetupTest {
                     }
                 }
                 "register" -> {
-                    registered += HermesJson.decodeFromString(PushRegistration.serializer(), rest).deviceId
+                    val reg = HermesJson.decodeFromString(PushRegistration.serializer(), rest)
+                    registered += reg.deviceId
+                    registeredServers += reg.server
                     buildJsonObject {
                         put("ok", true)
                         put("version", version)
@@ -303,8 +314,8 @@ class PushSetupTest {
         val methods = gateway.calls.map { (it["method"] as JsonPrimitive).content }
         assertTrue(methods.indexOf("session.create") < methods.indexOf("command.dispatch"))
         assertTrue(gateway.sent("command.dispatch").all { it["session_id"]?.jsonPrimitive?.content == "chat-1" })
-        // Not loaded is `unsupported_command` there: the plugin is installed, not reported as a failure.
-        assertEquals(listOf("info", "toggle", "install", "info", "register"), gateway.actions())
+        // Not loaded is `unsupported_command` there: tries phone-twin then herald-push before installing.
+        assertEquals(listOf("info", "toggle", "toggle", "install", "info", "register"), gateway.actions())
     }
 
     @Test
@@ -667,5 +678,23 @@ class PushSetupTest {
         assertTrue(gateway.registered.isEmpty())
         assertNull(keys.pinnedGatewayUrl())
         assertEquals(PushStatus.State.Off, s.setup.status.value.state)
+    }
+
+    @Test
+    fun customNtfyServerIsRegisteredAndUpdatesOnChange() = runTest {
+        val keys = FakeKeys()
+        val s = setup(keys)
+        val gateway = FakeGateway(installed = true)
+        connect(s, gateway)
+        s.settings.update { it.copy(ntfyServer = "https://ntfy.example.com/") }
+        s.setup.enable()
+
+        assertEquals("https://ntfy.example.com", keys.server)
+        assertEquals("https://ntfy.example.com", gateway.registeredServers.last())
+
+        // Clearing back to blank falls back to https://ntfy.sh and re-registers.
+        s.settings.update { it.copy(ntfyServer = "") }
+        until { gateway.registeredServers.lastOrNull() == NtfyClient.DEFAULT_SERVER }
+        assertEquals(NtfyClient.DEFAULT_SERVER, keys.server)
     }
 }

@@ -86,7 +86,6 @@ class ChatScrollRestorationTest {
                         voiceChat = VoiceChatState(),
                         dictation = DictationState(),
                         suggestions = emptyList(),
-                        sprite = null,
                         placeholder = "Message",
                         notice = null,
                         actions = PreviewChatActions(),
@@ -98,7 +97,6 @@ class ChatScrollRestorationTest {
                         onAttach = {},
                         onDictate = {},
                         onVoiceChat = {},
-                        onOpenPets = {},
                         onViewImage = {},
                         onNotice = {},
                     )

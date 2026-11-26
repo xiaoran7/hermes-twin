@@ -5,18 +5,18 @@ import dev.hermeskotlin.core.chat.InputRequest
 import dev.hermeskotlin.core.chat.SessionWatcher
 import dev.hermeskotlin.core.connection.ConnectionState
 import dev.hermeskotlin.core.connection.GatewayConnection
-import dev.hermeskotlin.core.wear.WatchRelay
+import dev.hermeskotlin.core.phone.CallSessionHost
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
 
 /**
- * Answers an approval or a question wherever it waits: the chat open in Kyllene, the watch's chat (it has its own
- * session), or a chat [SessionWatcher] follows. For a notification's buttons and for a Pebble.
+ * Answers an approval or a question wherever it waits: the open chat, the call's chat,
+ * or a chat [SessionWatcher] follows.
  */
 class RequestAnswers(
     private val host: ChatHost,
-    private val relay: WatchRelay,
+    private val calls: CallSessionHost,
     private val watcher: SessionWatcher,
     private val connection: GatewayConnection,
     private val notifications: ChatNotifications,
@@ -36,8 +36,8 @@ class RequestAnswers(
 
     /** Gives request [requestId] the answer [result] makes of it; its notification goes once it's answered or gone. */
     suspend fun answer(requestId: String, result: (InputRequest) -> JsonObject?): Outcome {
-        // The open chat's, else the watch's chat's.
-        val session = listOfNotNull(host.session.value, relay.session.value)
+        // The open chat's, else the call's chat's.
+        val session = listOfNotNull(host.session.value, calls.session.value)
             .firstOrNull { chat -> chat.state.value.inputRequests.any { it.id == requestId } }
         val request = session?.state?.value?.inputRequests?.firstOrNull { it.id == requestId }
         if (session == null || request == null) {

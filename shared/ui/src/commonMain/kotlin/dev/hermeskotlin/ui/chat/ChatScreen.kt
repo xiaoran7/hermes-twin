@@ -29,7 +29,6 @@ import dev.hermeskotlin.core.chat.PathRefKind
 import dev.hermeskotlin.core.chat.PathRefQuery
 import dev.hermeskotlin.core.chat.completion
 import dev.hermeskotlin.core.chat.pathRefQuery
-import dev.hermeskotlin.core.chat.screenViews
 import dev.hermeskotlin.core.projects.PathEntry
 import dev.hermeskotlin.core.projects.ProjectsApi
 import kotlin.coroutines.cancellation.CancellationException
@@ -302,13 +301,8 @@ import dev.hermeskotlin.core.slash.SlashCommand
 import dev.hermeskotlin.core.slash.SlashKind
 import dev.hermeskotlin.core.slash.SlashSuggestion
 import dev.hermeskotlin.designsystem.code
-import dev.hermeskotlin.ui.journey.JourneySheet
-import dev.hermeskotlin.core.pet.PetSprite
-import dev.hermeskotlin.ui.pet.PetSheet
-import dev.hermeskotlin.ui.pet.PetView
 import dev.hermeskotlin.ui.keysLabel
 import androidx.compose.foundation.layout.BoxWithConstraints
-import dev.hermeskotlin.ui.pet.rememberPetState
 import dev.hermeskotlin.ui.voice.DictationState
 import dev.hermeskotlin.ui.voice.ReadAloudState
 import dev.hermeskotlin.ui.voice.VoiceChatState
@@ -445,8 +439,6 @@ fun ChatScreen(
     val attachmentError = viewModel.attachmentError.collectAsStateWithLifecycle().value?.text()
     var modelsOpen by remember { mutableStateOf(false) }
     var attachOpen by remember { mutableStateOf(false) }
-    var petsOpen by remember { mutableStateOf(false) }
-    var journeyOpen by remember { mutableStateOf(false) }
     var usageOpen by remember { mutableStateOf(false) }
     // Not keyed by the chat: the requests collector below holds this one state, and the sheet follows the chat.
     var processesOpen by rememberSaveable { mutableStateOf(false) }
@@ -469,7 +461,7 @@ fun ChatScreen(
     val railFile = previewing.takeIf { docked && railShown }
     // Over a sheet or a viewer, typing and shortcuts are the dialog's, not the chat's behind it.
     val processesShown = processesOpen && ownsTranscript
-    val dialogOpen = modelsOpen || attachOpen || petsOpen || journeyOpen || usageOpen || processesShown ||
+    val dialogOpen = modelsOpen || attachOpen || usageOpen || processesShown ||
         checkpointsOpen || controlOpen || viewing != null || (previewing != null && !docked)
     // Esc in the rail is the viewer's own: back a file, then closed.
     ShortcutHandler(enabled = keysEnabled && docked) { shortcut ->
@@ -533,8 +525,6 @@ fun ChatScreen(
                 ChatRequest.BrowseSessions -> onOpenSidebar()
                 is ChatRequest.OpenChat -> onOpenChat(request.storedSessionId, request.title)
                 is ChatRequest.SwitchProfile -> onSwitchProfile(request.profile)
-                ChatRequest.OpenPets -> petsOpen = true
-                ChatRequest.OpenJourney -> journeyOpen = true
                 ChatRequest.OpenUsage -> usageOpen = true
                 ChatRequest.OpenProcesses -> processesOpen = true
                 ChatRequest.OpenCheckpoints -> checkpointsOpen = true
@@ -626,7 +616,6 @@ fun ChatScreen(
                 placeCursorBeforeCharAt(ref.start + ref.insert.length)
             }
         },
-        sprite = viewModel.pets.sprite.collectAsStateWithLifecycle().value,
         // Re-rolled per conversation, kept while a new chat gets its stored id or moves to another project.
         placeholder = stringResource(remember(target.copy(cwd = null, draft = null)) { (if (target.storedSessionId == null) NEW_CHAT_PROMPTS else FOLLOW_UP_PROMPTS).random() }),
         notice = notice,
@@ -647,7 +636,6 @@ fun ChatScreen(
         onAttach = { if (isDesktop) attachmentPicker.pickFiles() else attachOpen = true },
         onDictate = toggleDictation,
         onVoiceChat = { startVoiceChat(false) },
-        onOpenPets = { petsOpen = true },
         onOpenControl = viewModel::openControl,
         onViewImage = { viewing = it },
         // The same file again, after Ctrl+J put the rail away, still has to bring it back.
@@ -677,17 +665,6 @@ fun ChatScreen(
     }
 
     AttachSheet(visible = attachOpen, onDismiss = { attachOpen = false }, picker = attachmentPicker)
-    PetSheet(
-        visible = petsOpen,
-        controller = viewModel.pets,
-        onDismiss = { petsOpen = false },
-        onAdopted = { name ->
-            viewModel.showPet()
-            petsOpen = false
-            noticeScope.launch { notice = getString(Res.string.chat_notice_adopted, name) }
-        },
-    )
-    JourneySheet(visible = journeyOpen, controller = viewModel.journey, onLoad = viewModel::loadJourney, onDismiss = { journeyOpen = false })
     UsageSheet(
         visible = usageOpen,
         controller = viewModel.usage,
@@ -795,7 +772,6 @@ internal fun ChatView(
     /** `@file:` and `@folder:` references matching what's typed (the desktop's). */
     refs: List<RefChoice> = emptyList(),
     onRef: (RefChoice) -> Unit = {},
-    sprite: PetSprite?,
     placeholder: String,
     notice: String?,
     actions: ChatActions,
@@ -812,7 +788,6 @@ internal fun ChatView(
     onAttach: () -> Unit,
     onDictate: () -> Unit,
     onVoiceChat: () -> Unit,
-    onOpenPets: () -> Unit,
     /** Opens the goal and loops sheet from the strip above the composer. */
     onOpenControl: () -> Unit = {},
     onViewImage: (ViewerImage) -> Unit,
@@ -1104,16 +1079,6 @@ internal fun ChatView(
                             LocalFileLinks provides { link -> GatewayFile.fromLink(link)?.let(onOpenFile) },
                             LocalNotice provides onNotice,
                             LocalSubagents provides SubagentContext(state.subagents, actions::stopSubagent),
-                            LocalAgentScreenChat provides state.storedSessionId,
-                            LocalScreenViews provides LocalAgentScreens.current.let { screens ->
-                                // Worked out again when a tool call changes, not on every token of a reply.
-                                val calls = ScreenViews.calls(state.messages)
-                                val newest = ScreenViews.newest(state.messages)
-                                remember(calls, newest, screens, state.storedSessionId) {
-                                    ScreenViews(screenViews(calls) { screens.took(state.storedSessionId, it) }, newest)
-                                }
-                            },
-                            LocalAgentScreenSend provides actions::sendPrompt,
                             LocalCommentHost provides commentHost,
                         ) {
                             key(conversationKey) {
@@ -1251,20 +1216,6 @@ internal fun ChatView(
                         voiceFull = voiceFull,
                         onExpandVoice = { voiceFolded = false },
                         onPasteFiles = { canAttach && keysEnabled && attachmentPicker?.pasteAttachments() == true },
-                    )
-                }
-                // The pet sits on the composer's top edge, over the conversation rather than in the dock's height.
-                if (sprite != null && LocalAppSettings.current.showPet && state.inputRequests.isEmpty()) {
-                    PetView(
-                        sprite = sprite,
-                        state = rememberPetState(state),
-                        onClick = onOpenPets,
-                        // On the desktop the composer may be held up in the middle; the pet sits on it there too.
-                        modifier = Modifier.align(Alignment.BottomEnd).padding(
-                            // At the composer's end, which keeps to the reading width in a wide window.
-                            end = 28.dp + with(LocalDensity.current) { ((paneWidth.toDp() - READING_WIDTH) / 2).coerceAtLeast(0.dp) },
-                            bottom = ((if (isDesktop) with(LocalDensity.current) { (paneHeight - dockTop).toDp() } else dockInset) - 6.dp).coerceAtLeast(0.dp),
-                        ),
                     )
                 }
             }
@@ -2987,11 +2938,6 @@ internal fun AssistantReply(
             CommentableSelection(source.takeUnless { message.streaming }, selection) {
                 MarkdownText(remember(text) { linkFileUris(text) }, streaming = message.streaming)
             }
-        }
-        // Screens the agent drew, under what it said and whatever the tool-activity setting: they're for the user to answer.
-        val screens = LocalScreenViews.current
-        message.tools.forEach { call ->
-            screens.byCall[call.id]?.let { key(call.id) { AgentScreenCard(it, newest = it.latest.id in screens.newest) } }
         }
         if (settings.showLinkPreviews && !message.streaming) LinkPreviewCards(text)
         if (media.isNotEmpty()) ReplyMediaList(media)

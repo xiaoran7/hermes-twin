@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "id": "hermes",
+  "name": "Hermes Agent",
+  "display_name": "Hermes Agent",
+  "version": "0.1.0",
+  "category": "agent",
+  "session_prefix": "hermes:",
+  "session_prefixes": [
+    "hermes:",
+    "hermes_"
+  ],
+  "capabilities": {
+    "discover": true,
+    "launch": true,
+    "resume": true,
+    "models": true,
+    "history": true,
+    "approvals": true
+  },
+  "runtime": {
+    "protocol": "acp",
+    "command": "node",
+    "args": [
+      "index.mjs"
+    ],
+    "binary_hints": [
+      "hermes-acp",
+      "hermes"
+    ],
+    "env": {}
+  }
+}

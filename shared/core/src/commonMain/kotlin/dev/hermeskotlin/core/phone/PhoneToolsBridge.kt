@@ -19,6 +19,7 @@ import io.ktor.util.date.getTimeMillis
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -36,6 +37,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
@@ -123,6 +125,35 @@ class PhoneToolsBridge(
 
     /** The user asked for the newer plugin the status offers. */
     fun updatePlugin() = setUps.update { Ask(it.n + 1, update = true) }
+
+    /**
+     * Ensures this phone has a persistent `(device_id, key)` identity and has bound it on the current
+     * connected gateway (`phones.json`) even when Kyllene Phone Tools switches are off, so Solum
+     * schedule sync and VScreen wake relays can authenticate cleanly.
+     */
+    suspend fun ensurePairedIdentity(): Pair<String, String>? {
+        val me = identity()
+        if (connection.state.value !is ConnectionState.Connected) return null
+        val key = reportedKey()
+        if (store.get(key) != "1") {
+            val enabledIds = settings.settings.value?.enabledPhoneTools().orEmpty().map { it.id }
+            val pushId = if (settings.settings.value?.pushAnywhere == true) {
+                runCatching { keys.deviceId }.getOrNull()
+            } else {
+                null
+            }
+            val registered = try {
+                api.phoneTools(me.id, me.key, deviceName(), enabledIds, pushId) != null
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                false
+            }
+            if (!registered) return null
+            store.put(key, "1")
+        }
+        return me.id to me.key
+    }
 
     /** A push said a call waits: fetch it now. */
     fun wake() {
@@ -365,7 +396,7 @@ class PhoneToolsBridge(
         // Up to the gateway's own deadline, less a margin: the phone may look late (a poll, Doze), and an Allow
         // the agent would never hear of must not change the phone. Measured on the gateway's clock, so a phone
         // clock that's off doesn't matter; an older plugin doesn't say its time, and gets the plain limit.
-        val most = if (tool == PhoneTool.ShowUi) SCREEN_LIMIT_MS else RUN_LIMIT_MS
+        val most = RUN_LIMIT_MS
         val limit = if (request.expires > 0 && request.gatewayNow > 0) {
             ((request.expires - request.gatewayNow) * 1_000 - DEADLINE_MARGIN_MS).coerceAtMost(most)
         } else {
@@ -384,7 +415,10 @@ class PhoneToolsBridge(
             } catch (e: TimeoutCancellationException) {
                 null to TOO_LONG
             } catch (e: CancellationException) {
-                // Switched off meanwhile: refuseSwitchedOff answers it.
+                // Ensure unexpected cancellations (not from refuseSwitchedOff) still clear running state.
+                withContext(NonCancellable) {
+                    finish(request.id)
+                }
                 throw e
             } catch (e: PhoneToolException) {
                 null to (e.message ?: "The phone couldn't do it.")

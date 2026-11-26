@@ -100,12 +100,10 @@ class BotNotifier(
             // Shortcut updates count against Android's rate limit in the background, which bot notifications need:
             // only a change publishes, and a refused one is tried again at the next.
             var callShortcut: Pair<String?, ByteArray?>? = null
-            val watchDisplay = dev.hermeskotlin.android.wear.CallDisplayPublisher(context)
-            suspend fun show(url: String?, target: CallTarget?, pictureKnown: Boolean) = withContext(Dispatchers.IO) {
+            suspend fun show(url: String?) = withContext(Dispatchers.IO) {
                 if (callShortcut?.let { it.first == url && it.second === callPicture } != true) {
                     callShortcut = if (BotShortcuts.publishCall(context, callPicture)) url to callPicture else null
                 }
-                watchDisplay.publish(url, target, callPicture, pictureKnown)
             }
             // Connected or not is all that counts here: every other state change would publish again for nothing.
             combine(settings.settings.filterNotNull(), gateways.list, connection.state.map { it is ConnectionState.Connected }) { prefs, gateways, connected ->
@@ -117,21 +115,19 @@ class BotNotifier(
                 previousConnected = connected
                 val key = url to target?.profile
                 if (key != pictureKey) { pictureKey = key; callPicture = null; pictureSettled = false }
-                show(url, target, pictureKnown = callPicture != null || target?.profile == null)
+                show(url)
                 if (switching || !connected || target?.profile == null || pictureSettled) return@collectLatest
-                var pictureKnown = callPicture != null
                 callPicture = try {
                     val bot = api.roster().bots.firstOrNull { it.name == target.profile }
                     if (bot?.hasAvatar == true) {
-                        api.avatar(bot.name)?.also { pictureKnown = true; pictureSettled = true } ?: callPicture
+                        api.avatar(bot.name)?.also { pictureSettled = true } ?: callPicture
                     } else {
-                        pictureKnown = true
                         null
                     }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) { callPicture }
-                show(url, target, pictureKnown)
+                show(url)
             }
         }
 

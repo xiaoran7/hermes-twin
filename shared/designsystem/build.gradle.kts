@@ -20,19 +20,8 @@ kotlin {
         // For the bundled Geist fonts in res/font (license: GEIST-OFL.txt).
         androidResources { enable = true }
     }
-    // The desktop app (experimental). Lambdas as classes, which the app's warm-up loads ahead (see shared/ui).
-    jvm {
-        compilerOptions { freeCompilerArgs.add("-Xlambdas=class") }
-    }
 
     sourceSets {
-        jvmMain {
-            // The same Geist files, loaded from the classpath.
-            resources.srcDir("src/androidMain/res/font")
-            dependencies {
-                implementation(libs.jlatexmath)
-            }
-        }
         commonMain.dependencies {
             api(libs.compose.runtime)
             api(libs.compose.foundation)
@@ -55,12 +44,6 @@ kotlin {
             implementation(libs.junit4)
             implementation(libs.robolectric)
             implementation(libs.compose.ui.test.junit4)
-        }
-        // The table scrollbar only draws on the desktop, so its geometry is rendered and measured on the desktop
-        // target. Test-only, like the host-test entries above.
-        jvmTest.dependencies {
-            implementation(compose.desktop.uiTestJUnit4)
-            implementation(compose.desktop.currentOs)
         }
     }
 }

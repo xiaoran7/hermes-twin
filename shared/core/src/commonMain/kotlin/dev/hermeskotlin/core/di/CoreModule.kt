@@ -1,6 +1,26 @@
 package dev.hermeskotlin.core.di
 
+import dev.hermeskotlin.core.agenthub.AgentHubClient
+import dev.hermeskotlin.core.agenthub.AgentHubConfigStore
+import dev.hermeskotlin.core.agenthub.AgentHubRepository
 import dev.hermeskotlin.core.auth.AuthApi
+import dev.hermeskotlin.core.network.HermesJson
+import dev.hermeskotlin.core.schedule.CommandScheduleCloudTransport
+import dev.hermeskotlin.core.schedule.NoOpScheduleAlarmSync
+import dev.hermeskotlin.core.schedule.NotificationTriageEngine
+import dev.hermeskotlin.core.schedule.ScheduleAlarmSync
+import dev.hermeskotlin.core.schedule.ScheduleCloudTransport
+import dev.hermeskotlin.core.schedule.ScheduleRepository
+import dev.hermeskotlin.core.storage.KeyValueStore
+import dev.hermeskotlin.core.vscreen.PhoneControlGuard
+import dev.hermeskotlin.core.vscreen.UnavailablePhoneControlGuard
+import dev.hermeskotlin.core.vscreen.VScreenClient
+import dev.hermeskotlin.core.vscreen.VScreenConfigStore
+import dev.hermeskotlin.core.vscreen.VScreenController
+import dev.hermeskotlin.core.vscreen.VScreenWakeRelay
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import dev.hermeskotlin.core.auth.BrowserSignIn
 import dev.hermeskotlin.core.auth.NativeTokens
 import dev.hermeskotlin.core.auth.PersistentCookiesStorage
@@ -8,7 +28,6 @@ import dev.hermeskotlin.core.auth.WebCookieJar
 import dev.hermeskotlin.core.cache.OfflineCache
 import dev.hermeskotlin.core.cache.OfflineDatabase
 import dev.hermeskotlin.core.chat.AttentionTracker
-import dev.hermeskotlin.core.phone.AgentScreens
 import dev.hermeskotlin.core.chat.ChatHost
 import dev.hermeskotlin.core.chat.ChatLinks
 import dev.hermeskotlin.core.chat.DraftStore
@@ -25,7 +44,9 @@ import dev.hermeskotlin.core.plugins.PluginsApi
 import dev.hermeskotlin.core.cron.CronApi
 import dev.hermeskotlin.core.insights.InsightsApi
 import dev.hermeskotlin.core.config.ConfigApi
+import dev.hermeskotlin.core.connection.ConnectionState
 import dev.hermeskotlin.core.connection.GatewayConnection
+import dev.hermeskotlin.core.phone.PhoneToolsBridge
 import dev.hermeskotlin.core.gateway.AccessTokens
 import dev.hermeskotlin.core.gateway.ConnectionCheck
 import dev.hermeskotlin.core.gateway.GatewayProbe
@@ -50,8 +71,7 @@ import dev.hermeskotlin.core.sessions.SessionsApi
 import dev.hermeskotlin.core.slash.SlashApi
 import dev.hermeskotlin.core.update.RenameNotice
 import dev.hermeskotlin.core.update.UpdateChecker
-import dev.hermeskotlin.core.journey.JourneyApi
-import dev.hermeskotlin.core.pet.PetApi
+import dev.hermeskotlin.core.phone.CallSessionHost
 import dev.hermeskotlin.core.bots.BotChats
 import dev.hermeskotlin.core.bots.BotHealth
 import dev.hermeskotlin.core.bots.BotsApi
@@ -104,7 +124,6 @@ val coreModule = module {
     single { InsightsApi(get()) }
     single { ConfigApi(get()) }
     single { LastChatStore(get()) }
-    single { AgentScreens() }
     single { DraftStore(get()) }
     single { ProfilesApi(get()) }
     single { ProfileStore(get()) }
@@ -127,7 +146,6 @@ val coreModule = module {
     single { ChatLinks() }
     single { ModelsApi(get()) }
     single { SlashApi(get()) }
-    single { PetApi(get()) }
     single { BotsApi(get()) }
     single { ProjectsApi(get()) }
     single { ThreadsApi(get()) }
@@ -144,7 +162,7 @@ val coreModule = module {
         BotHealth(get(), get(), get()) { bots.runtimeCheck(it) }
     }
     single { SidebarModeStore(get()) }
-    single { JourneyApi(get()) }
+    single { CallSessionHost(get(), get(), get(), get(), get(), get(), get()) }
     single { AudioApi(get()) }
     single<SpeechStreams> { GatewaySpeechStreams(get(), get()) }
     // Outside requests (pictures from the web, GitHub) get a client without the gateway's cookies.
@@ -159,4 +177,56 @@ val coreModule = module {
     single { PushApi(get()) }
     single { InboxStore(get()) }
     single { InboxLinks() }
+
+    // Shizuku VirtualDisplay (Agent-VScreen) control & wake relay
+    single { VScreenConfigStore(get(), get()) }
+    single { VScreenClient(get(named(OUTSIDE_CLIENT))) }
+    single {
+        VScreenWakeRelay(
+            connection = get(),
+            gateways = get(),
+            store = get(),
+            identityProvider = { getOrNull<PhoneToolsBridge>()?.ensurePairedIdentity() },
+        )
+    }
+    single {
+        val relay = get<VScreenWakeRelay>()
+        VScreenController(
+            client = get(),
+            configStore = get(),
+            guard = getOrNull<PhoneControlGuard>() ?: UnavailablePhoneControlGuard,
+            scope = get(),
+            onWakeEvent = { relay.relay(it) },
+        )
+    }
+
+    // Solum notification triage & schedule management
+    single<ScheduleCloudTransport> {
+        val store = get<KeyValueStore>()
+        val pushApi = get<PushApi>()
+        val connection = get<GatewayConnection>()
+        suspend fun pairedIdentity(): Pair<String, String>? {
+            if (connection.state.value !is ConnectionState.Connected) return null
+            getOrNull<PhoneToolsBridge>()?.ensurePairedIdentity()?.let { return it }
+            val raw = store.get(VScreenWakeRelay.KEY_PHONE_IDENTITY) ?: return null
+            val obj = runCatching { HermesJson.parseToJsonElement(raw) as? JsonObject }.getOrNull() ?: return null
+            val id = (obj["id"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() } ?: return null
+            val key = (obj["key"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() } ?: return null
+            return id to key
+        }
+        CommandScheduleCloudTransport(
+            deviceIdProvider = { pairedIdentity()?.first.orEmpty() },
+            deviceKeyProvider = { pairedIdentity()?.second.orEmpty() },
+            dispatchScheduleCommand = { arg ->
+                if (pairedIdentity() == null) null else pushApi.schedule(arg)
+            },
+        )
+    }
+    single { ScheduleRepository(get(), getOrNull<ScheduleAlarmSync>() ?: NoOpScheduleAlarmSync) }
+    single { NotificationTriageEngine(get(), get()) }
+
+    // AgentHub Remote v3 workstations & sessions
+    single { AgentHubConfigStore(get(), get()) }
+    single { AgentHubClient(get(named(OUTSIDE_CLIENT))) }
+    single { AgentHubRepository(get(), get()) }
 }

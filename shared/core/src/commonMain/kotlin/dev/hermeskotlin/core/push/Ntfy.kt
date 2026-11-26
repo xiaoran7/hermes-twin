@@ -3,9 +3,11 @@ package dev.hermeskotlin.core.push
 import dev.hermeskotlin.core.network.HermesJson
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.timeout
+import io.ktor.client.request.header
 import io.ktor.client.request.parameter
 import io.ktor.client.request.prepareGet
 import io.ktor.client.statement.bodyAsChannel
+import io.ktor.http.HttpHeaders
 import io.ktor.http.encodeURLPathPart
 import io.ktor.http.isSuccess
 import io.ktor.utils.io.readUTF8Line
@@ -27,9 +29,21 @@ class NtfyClient(private val client: HttpClient) {
     /**
      * The messages of [topic] from [sinceSeconds] (the unix time of the last one read; ntfy keeps messages
      * for hours) or all it still holds. Ends when the stream does; the caller reconnects.
+     *
+     * When [authToken] is non-blank and [server] is HTTPS, sends an `Authorization` header (prefixing
+     * `Bearer ` unless an explicit `Bearer ` or `Basic ` scheme is already present) for private
+     * `deny-all` self-hosted ntfy instances.
      */
-    fun subscribe(server: String, topic: String, sinceSeconds: Long?): Flow<NtfyEvent> = flow {
-        client.prepareGet(topicUrl(server, topic) + "/json") {
+    fun subscribe(
+        server: String,
+        topic: String,
+        sinceSeconds: Long?,
+        authToken: String? = null,
+    ): Flow<NtfyEvent> = flow {
+        val url = topicUrl(server, topic) + "/json"
+        val authHeader = formatAuthHeader(server, authToken)
+        client.prepareGet(url) {
+            if (authHeader != null) header(HttpHeaders.Authorization, authHeader)
             // A time, not the last message's id: ntfy doesn't say what an id that has left its cache means,
             // and that is exactly the case after a long stretch offline. The message at that very second
             // comes again and the replay guard drops it. ntfy has no "now"; it answers 400.
@@ -64,8 +78,28 @@ class NtfyClient(private val client: HttpClient) {
         private const val STREAM_IDLE_MS = 120_000L
         private val TOPIC = Regex("^hp-[0-9a-f]{32}$")
 
+        /** Formats an HTTPS-only Authorization header value for private self-hosted ntfy servers. */
+        internal fun formatAuthHeader(server: String, rawToken: String?): String? {
+            if (!server.trim().startsWith("https://", ignoreCase = true)) return null
+            val trimmed = rawToken?.trim()?.takeIf { it.isNotEmpty() && '\r' !in it && '\n' !in it } ?: return null
+            return if (trimmed.startsWith("Bearer ", ignoreCase = true) || trimmed.startsWith("Basic ", ignoreCase = true)) {
+                trimmed
+            } else {
+                "Bearer $trimmed"
+            }
+        }
+
         /** A server Herald will use: https only, since topics and timing pass through it. */
         fun validServer(url: String): Boolean = Regex("^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?/?$").matches(url.trim())
+
+        /** Trims and normalizes a custom self-hosted ntfy server URL, or null when blank or invalid. */
+        fun normalizeServer(url: String?): String? {
+            val trimmed = url?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            return if (validServer(trimmed)) trimmed.trimEnd('/') else null
+        }
+
+        /** Resolves a custom self-hosted ntfy server preference, falling back to [DEFAULT_SERVER]. */
+        fun resolveServer(url: String?): String = normalizeServer(url) ?: DEFAULT_SERVER
     }
 }
 

@@ -137,7 +137,6 @@ fun PhoneToolsScreen(onBack: () -> Unit, viewModel: PhoneToolsViewModel = koinVi
         ringsMissing = access::ringsMissing,
         onAllowRings = access::requestRings,
         onRingsTalk = viewModel::setRingsTalk,
-        onWatchRings = viewModel::setWatchRings,
         onQuietHours = viewModel::setQuietHours,
         onQuietFrom = viewModel::setQuietFrom,
         onQuietUntil = viewModel::setQuietUntil,
@@ -192,7 +191,6 @@ internal fun PhoneToolsView(
     ringsMissing: () -> StringResource? = { null },
     onAllowRings: () -> Unit = {},
     onRingsTalk: (Boolean) -> Unit = {},
-    onWatchRings: (Boolean) -> Unit = {},
     onQuietHours: (Boolean) -> Unit = {},
     onQuietFrom: (Int) -> Unit = {},
     onQuietUntil: (Int) -> Unit = {},
@@ -328,14 +326,6 @@ internal fun PhoneToolsView(
                             )
                         }
                         if (settings.phoneRings || callsMe) {
-                            Divider()
-                            SwitchRow(
-                                title = stringResource(Res.string.phone_watch_rings_title),
-                                detail = stringResource(Res.string.phone_watch_rings_detail),
-                                checked = settings.watchRings,
-                                onCheckedChange = onWatchRings,
-                                icon = Lucide.Watch,
-                            )
                             Divider()
                             SwitchRow(
                                 title = stringResource(Res.string.phone_quiet_title),
@@ -657,7 +647,7 @@ internal val PhoneTool.titleRes: StringResource
         PhoneTool.Calendar -> Res.string.phone_tool_calendar
         PhoneTool.Contacts -> Res.string.phone_tool_contacts
         PhoneTool.Health -> Res.string.phone_tool_health
-        PhoneTool.ShowUi -> Res.string.phone_tool_show_ui
+        PhoneTool.VScreenRun -> Res.string.phone_tool_vscreen_run
         PhoneTool.CallMe -> Res.string.phone_tool_call_me
     }
 
@@ -676,7 +666,7 @@ internal val PhoneTool.detailRes: StringResource
         PhoneTool.Calendar -> Res.string.phone_tool_calendar_detail
         PhoneTool.Contacts -> Res.string.phone_tool_contacts_detail
         PhoneTool.Health -> Res.string.phone_tool_health_detail
-        PhoneTool.ShowUi -> Res.string.phone_tool_show_ui_detail
+        PhoneTool.VScreenRun -> Res.string.phone_tool_vscreen_run_detail
         PhoneTool.CallMe -> Res.string.phone_tool_call_me_detail
     }
 
@@ -694,6 +684,6 @@ internal val PhoneTool.icon: ImageVector
         PhoneTool.Calendar -> Lucide.CalendarDays
         PhoneTool.Contacts -> Lucide.Contact
         PhoneTool.Health -> Lucide.HeartPulse
-        PhoneTool.ShowUi -> Lucide.LayoutPanelTop
+        PhoneTool.VScreenRun -> Lucide.Smartphone
         PhoneTool.CallMe -> Lucide.PhoneCall
     }

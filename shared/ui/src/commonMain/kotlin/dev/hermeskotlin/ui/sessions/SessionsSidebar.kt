@@ -21,12 +21,19 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.em
+import com.composables.icons.lucide.CalendarDays
 import com.composables.icons.lucide.ChevronDown
 import com.composables.icons.lucide.ChevronUp
 import com.composables.icons.lucide.ChevronsUpDown
 import com.composables.icons.lucide.Folder
 import com.composables.icons.lucide.Folders
 import com.composables.icons.lucide.House
+import com.composables.icons.lucide.MonitorSmartphone
+import com.composables.icons.lucide.Smartphone
+import dev.hermeskotlin.ui.agenthub.AgentHubScreen
+import dev.hermeskotlin.ui.phonecontrol.PhoneControlScreen
+import dev.hermeskotlin.ui.schedule.ScheduleScreen
+import dev.hermeskotlin.ui.schedule.rememberSchedulePlatformAccess
 import com.composeunstyled.AnchorAlignment
 import dev.hermeskotlin.designsystem.components.DropdownMenu
 import dev.hermeskotlin.designsystem.components.MenuChoice
@@ -445,6 +452,9 @@ fun SessionsSidebar(
     }
     var pluginsOpen by remember { mutableStateOf(false) }
     var insightsOpen by remember { mutableStateOf(false) }
+    var phoneControlOpen by remember { mutableStateOf(false) }
+    var scheduleOpen by remember { mutableStateOf(false) }
+    var agentHubOpen by remember { mutableStateOf(false) }
     /** The bot whose routines are showing. */
     var routinesOf by remember { mutableStateOf<Bot?>(null) }
     var actionTarget by remember { mutableStateOf<SessionSummary?>(null) }
@@ -507,8 +517,11 @@ fun SessionsSidebar(
         configOpen = false
         pluginsOpen = false
         insightsOpen = false
+        phoneControlOpen = false
+        scheduleOpen = false
+        agentHubOpen = false
     }
-    val pageOpen = scheduledOpen || inboxOpen || routinesOf != null || capabilitiesOpen || configOpen || pluginsOpen || insightsOpen
+    val pageOpen = scheduledOpen || inboxOpen || routinesOf != null || capabilitiesOpen || configOpen || pluginsOpen || insightsOpen || phoneControlOpen || scheduleOpen || agentHubOpen
 
     // Back steps out of search or the Scheduled / Archived pages before it closes the drawer. On the desktop the
     // sidebar stays put and a filter is picked like a tab, so Escape leaves it for the chat (stopping a reply).
@@ -626,11 +639,17 @@ fun SessionsSidebar(
                 configOpen = false
                 pluginsOpen = false
                 insightsOpen = false
+                phoneControlOpen = false
+                scheduleOpen = false
+                agentHubOpen = false
                 if (state.filter != SessionListFilter.Recent) viewModel.setFilter(SessionListFilter.Recent)
                 when (shortcut.page) {
                     SidebarPage.Chats -> pickMode(SidebarMode.Chats)
                     SidebarPage.Bots -> pickMode(SidebarMode.Bots)
                     SidebarPage.Inbox -> inboxOpen = true
+                    SidebarPage.PhoneControl -> phoneControlOpen = true
+                    SidebarPage.Schedule -> scheduleOpen = true
+                    SidebarPage.AgentHub -> agentHubOpen = true
                     SidebarPage.Scheduled -> scheduledOpen = true
                     SidebarPage.Archived -> {
                         pickMode(SidebarMode.Chats)
@@ -667,6 +686,9 @@ fun SessionsSidebar(
 
     val pageKey = when {
         inboxOpen -> "inbox"
+        phoneControlOpen -> "phone-control"
+        scheduleOpen -> "schedule"
+        agentHubOpen -> "agenthub"
         scheduledOpen -> "scheduled"
         routinesOf != null -> "routines:${routinesOf?.name}"
         capabilitiesOpen -> "capabilities"
@@ -688,6 +710,25 @@ fun SessionsSidebar(
                 openKey = inboxOpenKey,
                 onOpenedKey = { inboxOpenKey = null },
                 onOpenChat = onOpenReportChat,
+            )
+            phoneControlOpen -> PhoneControlScreen(
+                onBack = { phoneControlOpen = false },
+            )
+            scheduleOpen -> {
+                val access = rememberSchedulePlatformAccess()
+                ScheduleScreen(
+                    onBack = { scheduleOpen = false },
+                    notificationAccessGranted = access.notificationAccessGranted,
+                    onOpenNotificationAccess = access::openNotificationAccessSettings,
+                    installedApps = access.installedApps,
+                    exactAlarmGranted = access.exactAlarmGranted,
+                    postNotificationsGranted = access.postNotificationsGranted,
+                    onOpenExactAlarmSettings = access::openExactAlarmSettings,
+                    onOpenAppNotificationSettings = access::openAppNotificationSettings,
+                )
+            }
+            agentHubOpen -> AgentHubScreen(
+                onBack = { agentHubOpen = false },
             )
             scheduledOpen -> ScheduledPage(
                 gateway = gateway,
@@ -745,6 +786,9 @@ fun SessionsSidebar(
                 val label = stringResource(navLabel(page))
                 when (page) {
                     SidebarPage.Inbox -> NavLink(icon, label, badge = inboxUnread) { inboxOpen = true }
+                    SidebarPage.PhoneControl -> NavLink(icon, label, selected = pageInMain && phoneControlOpen) { closePages(); phoneControlOpen = true }
+                    SidebarPage.Schedule -> NavLink(icon, label, selected = pageInMain && scheduleOpen) { closePages(); scheduleOpen = true }
+                    SidebarPage.AgentHub -> NavLink(icon, label, selected = pageInMain && agentHubOpen) { closePages(); agentHubOpen = true }
                     SidebarPage.Scheduled -> NavLink(icon, label, selected = pageInMain && scheduledOpen) { closePages(); scheduledOpen = true }
                     SidebarPage.Insights -> NavLink(icon, label, selected = pageInMain && insightsOpen) { closePages(); insightsOpen = true }
                     SidebarPage.Capabilities -> NavLink(icon, label, selected = pageInMain && capabilitiesOpen) { closePages(); capabilitiesOpen = true }
@@ -1774,6 +1818,9 @@ internal class NavLink(
 /** The sidebar's pages that have a button above the chats, in the order they're shown. */
 internal val NAV_PAGES = listOf(
     SidebarPage.Inbox,
+    SidebarPage.PhoneControl,
+    SidebarPage.Schedule,
+    SidebarPage.AgentHub,
     SidebarPage.Scheduled,
     SidebarPage.Insights,
     SidebarPage.Capabilities,
@@ -1797,6 +1844,9 @@ internal fun navIcon(page: SidebarPage): ImageVector = when (page) {
     SidebarPage.Chats -> Lucide.MessagesSquare
     SidebarPage.Bots -> Lucide.Bot
     SidebarPage.Inbox -> Lucide.Inbox
+    SidebarPage.PhoneControl -> Lucide.Smartphone
+    SidebarPage.Schedule -> Lucide.CalendarDays
+    SidebarPage.AgentHub -> Lucide.MonitorSmartphone
     SidebarPage.Scheduled -> Lucide.CalendarClock
     SidebarPage.Insights -> Lucide.ChartColumn
     SidebarPage.Capabilities -> Lucide.Blocks
@@ -1810,6 +1860,9 @@ internal fun navLabel(page: SidebarPage): StringResource = when (page) {
     SidebarPage.Chats -> Res.string.sessions_mode_chats
     SidebarPage.Bots -> Res.string.sessions_mode_bots
     SidebarPage.Inbox -> Res.string.sessions_nav_inbox
+    SidebarPage.PhoneControl -> Res.string.sessions_nav_phone_control
+    SidebarPage.Schedule -> Res.string.sessions_nav_schedule
+    SidebarPage.AgentHub -> Res.string.sessions_nav_agenthub
     SidebarPage.Scheduled -> Res.string.sessions_nav_scheduled
     SidebarPage.Insights -> Res.string.sessions_nav_insights
     SidebarPage.Capabilities -> Res.string.sessions_nav_capabilities

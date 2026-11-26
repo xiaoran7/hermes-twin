@@ -52,10 +52,6 @@ import dev.hermeskotlin.core.settings.SettingsStore
 import dev.hermeskotlin.core.settings.AppSettings
 import dev.hermeskotlin.core.settings.RunningSend
 import dev.hermeskotlin.core.settings.ThemeMode
-import dev.hermeskotlin.core.pet.PetApi
-import dev.hermeskotlin.core.journey.JourneyApi
-import dev.hermeskotlin.ui.pet.PetController
-import dev.hermeskotlin.ui.journey.JourneyController
 import dev.hermeskotlin.core.voice.AudioApi
 import dev.hermeskotlin.core.voice.LiveCalls
 import dev.hermeskotlin.core.voice.ReadAloudKeepAlive
@@ -123,8 +119,6 @@ sealed interface ChatRequest {
     data object PickModel : ChatRequest
     data object BrowseSessions : ChatRequest
     data class OpenChat(val storedSessionId: String, val title: String?) : ChatRequest
-    data object OpenPets : ChatRequest
-    data object OpenJourney : ChatRequest
     data object OpenUsage : ChatRequest
     data object OpenProcesses : ChatRequest
     data object OpenCheckpoints : ChatRequest
@@ -221,8 +215,6 @@ class ChatViewModel(
     private val sessions: SessionsApi,
     private val profiles: ProfilesApi,
     private val settings: SettingsStore,
-    petApi: PetApi,
-    journeyApi: JourneyApi,
     audioApi: AudioApi,
     recorder: VoiceRecorder,
     player: SpeechPlayer,
@@ -256,12 +248,6 @@ class ChatViewModel(
         readAloudVoices = readAloudVoices ?: InMemoryReadAloudVoices(),
         readAloudKeepAlive = readAloudKeepAlive,
     )
-
-    /** The profile's pet and its gallery. */
-    val pets = PetController(petApi, viewModelScope)
-
-    /** What the profile's agent has learned (`/journey`). */
-    val journey = JourneyController(journeyApi, viewModelScope)
 
     /** Tokens and cost of the open chat. */
     val usage = UsageController(sessions, viewModelScope)
@@ -501,8 +487,6 @@ class ChatViewModel(
             connection.state.collect {
                 if (it !is ConnectionState.Connected) return@collect
                 if (_picker.value.catalog == null) loadModels()
-                // Another client may have changed the pet while this one was away.
-                target?.let { open -> pets.bind(open.profile) }
             }
         }
         viewModelScope.launch {
@@ -679,7 +663,6 @@ class ChatViewModel(
         _picker.update { it.copy(catalog = null, confirm = null) }
         if (connectionState.value is ConnectionState.Connected) {
             loadModels()
-            pets.bind(target.profile)
         }
         // After the new chat's session is bound: the call belongs to it.
         if (target.draft?.start == DraftStart.VoiceChat) startVoiceWhenConnected(target)
@@ -769,17 +752,6 @@ class ChatViewModel(
             val current = composer.text.toString()
             composer.setTextAndPlaceCursorAtEnd(withSpoken(if (current == shown) typed else current, text))
         }
-    }
-
-    /** A pet just adopted should show, even where this phone had hidden it. */
-    fun showPet() {
-        if (settings.settings.value?.showPet == false) settings.update { it.copy(showPet = true) }
-    }
-
-    /** Opens the journey for the open chat's profile. */
-    fun loadJourney() {
-        val target = target ?: return
-        journey.load(target.gateway.gatewayUrl, target.profile)
     }
 
     /** Shows the usage sheet (from the chat menu). */
@@ -1126,8 +1098,6 @@ class ChatViewModel(
                 SlashRoute.Profile -> profile(chat, arg)
                 SlashRoute.Handoff -> chat.handoff(arg)
                 SlashRoute.Skin -> skin(chat, arg)
-                SlashRoute.Journey -> _requests.send(ChatRequest.OpenJourney)
-                SlashRoute.Pet -> pet(chat, arg)
                 SlashRoute.Voice -> if (arg.lowercase() in setOf("off", "stop")) voice.stopChat() else _requests.send(ChatRequest.StartVoice)
                 // `/usage reset` and the like are the gateway's to run.
                 SlashRoute.Usage -> if (arg.isEmpty()) _requests.send(ChatRequest.OpenUsage) else onGateway()
@@ -1161,34 +1131,6 @@ class ChatViewModel(
             ThemeMode.Dark -> if (next.pureBlack) Res.string.chat_cmd_skin_black else Res.string.chat_cmd_skin_dark
         }
         chat.showCommandOutput("/skin", getString(said))
-    }
-
-    /** `/pet [name|off]`: bare opens the gallery; a name adopts that pet; `off` puts it away. */
-    private suspend fun pet(chat: ChatSession, arg: String) {
-        when (arg.lowercase()) {
-            "", "list", "gallery", "browse", "all" -> _requests.send(ChatRequest.OpenPets)
-            "off", "hide", "disable", "none" -> try {
-                pets.hide()
-                chat.showCommandOutput("/pet", getString(Res.string.chat_cmd_pet_hidden))
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                chat.showCommandOutput("/pet", e.message ?: getString(Res.string.chat_cmd_pet_hide_failed), failed = true)
-            }
-            else -> try {
-                val name = pets.adopt(arg)
-                if (name == null) {
-                    chat.showCommandOutput("/pet", getString(Res.string.chat_cmd_pet_unknown, arg), failed = true)
-                } else {
-                    if (settings.settings.value?.showPet == false) settings.update { it.copy(showPet = true) }
-                    chat.showCommandOutput("/pet", getString(Res.string.chat_cmd_pet_adopted, name))
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                chat.showCommandOutput("/pet", e.message ?: getString(Res.string.chat_cmd_pet_adopt_failed, arg), failed = true)
-            }
-        }
     }
 
     /** `/resume <words>`: opens the best match among this profile's chats. */

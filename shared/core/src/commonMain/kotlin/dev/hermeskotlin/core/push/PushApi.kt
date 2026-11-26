@@ -179,24 +179,29 @@ class PushApi(private val connection: GatewayConnection) {
     }
 
     /**
-     * Switches an installed but disabled copy on. False when the gateway has no such plugin (then it needs
-     * [install]) or refused.
+     * Switches an installed but disabled copy on. Tries `phone-twin` first so an installed Hermes Twin
+     * plugin is re-enabled rather than shadowed by upstream `herald-push`.
      */
     suspend fun enable(): Boolean {
-        val reply = try {
-            client().request(
-                "plugins.manage",
-                buildJsonObject {
-                    put("action", "toggle")
-                    put("name", PLUGIN_COMMAND)
-                    put("enable", true)
-                },
-                timeoutMs = INSTALL_TIMEOUT_MS,
-            )
-        } catch (e: RpcException) {
-            return false
+        for (pluginName in listOf(TWIN_PLUGIN_NAME, PLUGIN_COMMAND)) {
+            val reply = try {
+                client().request(
+                    "plugins.manage",
+                    buildJsonObject {
+                        put("action", "toggle")
+                        put("name", pluginName)
+                        put("enable", true)
+                    },
+                    timeoutMs = INSTALL_TIMEOUT_MS,
+                )
+            } catch (e: RpcException) {
+                null
+            }
+            if (((reply as? JsonObject)?.get("ok") as? JsonPrimitive)?.booleanOrNull == true) {
+                return true
+            }
         }
-        return ((reply as? JsonObject)?.get("ok") as? JsonPrimitive)?.booleanOrNull == true
+        return false
     }
 
     /**
@@ -343,7 +348,7 @@ class PushApi(private val connection: GatewayConnection) {
         val plugins = result?.get("plugins") as? JsonArray
             ?: throw RpcException(0, "The gateway didn't return the profile's plugins.")
         val copy = plugins.filterIsInstance<JsonObject>().firstOrNull {
-            (it["name"] as? JsonPrimitive)?.contentOrNull == PLUGIN_COMMAND &&
+            (it["name"] as? JsonPrimitive)?.contentOrNull in setOf(TWIN_PLUGIN_NAME, PLUGIN_COMMAND) &&
                 (it["source"] as? JsonPrimitive)?.contentOrNull in setOf("user", "git")
         } ?: return null
         return BotCopy(profile, (copy["version"] as? JsonPrimitive)?.contentOrNull ?: "unknown",
@@ -421,6 +426,9 @@ class PushApi(private val connection: GatewayConnection) {
 
     /** What `/herald-push cron <arg>` printed (the Inbox's calls), or null when the plugin isn't loaded. */
     suspend fun cron(arg: String): String? = output("cron $arg")
+
+    /** What `/herald-push schedule <arg>` printed (Solum schedule triage & proposals), or null when not loaded. */
+    suspend fun schedule(arg: String): String? = output("schedule $arg")
 
     private fun phoneReply(output: String): PhoneReply? =
         runCatching { HermesJson.decodeFromString(PhoneReply.serializer(), output) }.getOrNull()
@@ -501,6 +509,7 @@ class PushApi(private val connection: GatewayConnection) {
         ?: throw RpcException(0, "Not connected to the gateway.")
 
     companion object {
+        const val TWIN_PLUGIN_NAME = "phone-twin"
         const val PLUGIN_COMMAND = "herald-push"
         const val PLUGIN_REPO = "https://github.com/Giton22/hermes-herald-push"
 
@@ -588,6 +597,15 @@ interface PushKeys {
 
     /** The URL of the gateway this identity is registered with, if any. */
     fun pinnedGatewayUrl(): String?
+
+    /** The ntfy server URL currently configured for this identity. */
+    val server: String get() = NtfyClient.DEFAULT_SERVER
+
+    /**
+     * Updates the ntfy server URL used for registrations and subscriptions; blank falls back to
+     * [NtfyClient.DEFAULT_SERVER]. Returns true when the effective server changed.
+     */
+    fun setServer(url: String): Boolean = false
 }
 
 /** Whether a gateway was told about this phone, as a short status line. */
