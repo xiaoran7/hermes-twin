@@ -2,6 +2,25 @@
 
 All notable changes to **Hermes Twin** are documented in this file.
 
+## [0.1.4] - 2026-11-26
+
+### Added
+- **Native Shizuku SDK Backend (`dev.rikka.shizuku:api:13.1.5` + `provider:13.1.5`)**:
+  - Embedded privileged `IShizukuShellService` (`uid=2000` UserService with explicit `destroy() = 16777114` AIDL transaction code, R8/ProGuard keep rules, strict UI-automation binary allowlist, gzipped `dumpUiXml` & `<= 350 KB` JPEG `screencap` well below Android's 1 MiB Binder cap, and readback-verified privileged CJK/Unicode clipboard input with automatic restore).
+  - Eliminated the mandatory external `Agent-VScreen` companion app dependency: Hermes Twin now controls Android directly via Shizuku (defaulting to reliable **Main Screen** mode on Display 0, with **Virtual Display (Experimental)** plus honest automatic launch fallback and optional external `Agent-VScreen` kept as a secondary backend).
+  - Arming screen control with StrongBox/TEE biometrics now automatically enables `phone_vscreen_run` (without silently re-enabling unrelated previously disabled Phone Tools) and triggers `PhoneToolsBridge.setUp()`, while the Emergency Kill Switch immediately disarms, unbinds in-flight Shizuku IPC, and removes `phone_vscreen_run` from advertised tools.
+- **AgentHub Cookie Session Login (`POST /v1/auth/login`)**:
+  - Added email + password Cookie session authentication (`__Host-agent_pulse_session` over HTTPS, `agent_pulse_session` over LAN/Tailnet HTTP) alongside Bearer Token auth in both Android `AgentHubClient`/`AgentHubConfigSheet` and Cloud `agenthub_tools.py`, supporting deployments whose reverse proxy strips `Authorization` headers.
+  - Added end-to-end HTTP 401 session-expiry handling (clears expired cookie while preserving `baseUrl` & `accountEmail`, stops background pollers, shows a localized re-sign-in banner on both overview and session detail screens), local-first `signOut()`/`clearConfig()` with remote logout, and cross-origin/account in-memory state resets.
+- **Schedule One-Tap Common App Presets**:
+  - Added a cold-start-flicker-free setup banner on `ScheduleScreen` and one-tap **Select common apps** (`一键勾选常见应用`) in `ScheduleSettingsSheet`, strictly adding to read-only `allowedPackages` and never mutating `autoEventPackages` or `cloudTriageEnabled`.
+
+### Fixed
+- **Cloud `hermes-phone-twin` Eager Tool Visibility & Cache Invalidation**:
+  - Fixed stale `_tool_defs_cache` in long-lived `hermes-dashboard` processes via monotonic `config.yaml` mtime bump (active profile path, symlink-safe) + published `tools.registry:invalidate_check_fn_cache()`.
+  - Made `phone_screen_launch` / `phone_screen_act` / `phone_screen_observe` always visible on trusted control surfaces (`tui`/`desktop`/`cli`/`local`, denying messaging channels & webhooks) with structured recoverable `PHONE_SCREEN_NOT_ARMED` guidance when unarmed (both cloud-side and Android `AndroidVScreenToolHandler`), benign unarmed `stop`/`release`/`done`, and a `< 120`-word dynamic `phone_twin_capabilities` system prompt section.
+  - Fixed all adversarial code review findings across Cloud, AgentHub/Schedule, and Shizuku/VirtualDisplay (4 P0s, 16 P1s, 14 P2s), including RFC 6265 §5.3 cookie clearing, Base64 `=` redaction safety, explicit `env:` bindings on `plugin.yaml` secrets, redaction-before-slicing, VirtualDisplay Gralloc last-row copy & Display-0 safety isolation, `uiautomator` stale XML prevention, and duplicate Koin singleton cleanup.
+
 ## [0.1.3] - 2026-11-26
 
 ### Added

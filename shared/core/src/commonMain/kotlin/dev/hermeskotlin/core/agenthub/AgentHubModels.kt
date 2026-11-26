@@ -23,7 +23,7 @@ const val AGENTHUB_TOOL_RESULT_SEPARATOR = "\n\n〔结果〕\n"
 
 /**
  * Persisted AgentHub gateway connection configuration.
- * Secrets ([bearerToken], [cfClientSecret]) live in Kyllene's Keystore-encrypted KeyValueStore.
+ * Secrets ([bearerToken], [sessionCookie], [cfClientSecret]) live in Kyllene's Keystore-encrypted KeyValueStore.
  */
 @Serializable
 data class AgentHubConfig(
@@ -32,9 +32,15 @@ data class AgentHubConfig(
     @SerialName("cf_client_id") val cfClientId: String = "",
     @SerialName("cf_client_secret") val cfClientSecret: String = "",
     @SerialName("poll_interval_seconds") val pollIntervalSeconds: Int = DEFAULT_AGENTHUB_POLL_INTERVAL_SECONDS,
+    @SerialName("session_cookie") val sessionCookie: String = "",
+    @SerialName("account_email") val accountEmail: String = "",
 ) {
     val isConfigured: Boolean
-        get() = baseUrl.isNotBlank() && bearerToken.isNotBlank()
+        get() = runCatching { validateAgentHubEndpoint(baseUrl) }.isSuccess &&
+            (sessionCookie.isNotBlank() || bearerToken.isNotBlank())
+
+    val hasSessionCookie: Boolean
+        get() = sessionCookie.isNotBlank()
 
     val hasCloudflareAccess: Boolean
         get() = cfClientId.isNotBlank() && cfClientSecret.isNotBlank()
@@ -49,6 +55,8 @@ data class AgentHubConfig(
             MIN_AGENTHUB_POLL_INTERVAL_SECONDS,
             MAX_AGENTHUB_POLL_INTERVAL_SECONDS,
         ),
+        sessionCookie = sessionCookie.trim(),
+        accountEmail = accountEmail.trim(),
     )
 }
 

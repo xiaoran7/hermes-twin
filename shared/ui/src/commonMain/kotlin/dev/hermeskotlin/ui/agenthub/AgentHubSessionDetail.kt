@@ -52,6 +52,7 @@ import com.composables.icons.lucide.SquareTerminal
 import com.composeunstyled.Text
 import com.composeunstyled.UnstyledIcon
 import com.composeunstyled.theme.Theme
+import dev.hermeskotlin.core.agenthub.AgentHubAuthExpiredReason
 import dev.hermeskotlin.core.agenthub.AgentHubSession
 import dev.hermeskotlin.core.agenthub.AgentHubTranscriptState
 import dev.hermeskotlin.core.agenthub.FoldedTranscriptItem
@@ -110,10 +111,13 @@ internal fun AgentHubSessionDetail(
     isSendingPrompt: Boolean,
     isInterrupting: Boolean,
     busyInterventionIds: Set<String>,
+    isSessionExpired: Boolean = false,
+    authExpiredReason: AgentHubAuthExpiredReason? = null,
     errorMessage: String?,
     statusBanner: String?,
     onBack: () -> Unit,
     onRefresh: () -> Unit,
+    onReauthenticate: () -> Unit = {},
     onSendPrompt: () -> Unit,
     onRespondApproval: (requestId: String, decision: String) -> Unit,
     onAnswerQuestion: (requestId: String, answer: String) -> Unit,
@@ -191,7 +195,13 @@ internal fun AgentHubSessionDetail(
                 },
             )
 
-            if (errorMessage != null) {
+            if (isSessionExpired) {
+                SessionExpiredBanner(
+                    reason = authExpiredReason,
+                    onReauthenticate = onReauthenticate,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
+                )
+            } else if (errorMessage != null) {
                 DetailNoticeStrip(
                     text = errorMessage,
                     isError = true,

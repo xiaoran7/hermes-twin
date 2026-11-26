@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Native Shizuku SDK screen control strings (Phone Control screen). -->
+    <string name="shizuku_backend_section">Control engine</string>
+    <string name="shizuku_backend_native">Built-in Shizuku</string>
+    <string name="shizuku_backend_external">Agent-VScreen</string>
+    <string name="shizuku_backend_native_hint">Recommended. Runs Shizuku directly inside Hermes Twin with no external companion app required.</string>
+    <string name="shizuku_backend_external_hint">Advanced mode. Connects to an external Agent-VScreen HTTP service over loopback or Tailscale.</string>
+    <string name="shizuku_intro_native">Automates apps directly via built-in Shizuku on a background virtual display or the main screen. Cloud control stays locked by default until you confirm with hardware biometrics.</string>
+
+    <string name="shizuku_section_status">Built-in Shizuku status</string>
+    <string name="shizuku_status_service_label">Shizuku service</string>
+    <string name="shizuku_status_running">Running</string>
+    <string name="shizuku_status_stopped">Not running</string>
+    <string name="shizuku_status_permission_label">Authorization</string>
+    <string name="shizuku_status_granted">Granted</string>
+    <string name="shizuku_status_denied">Not granted</string>
+    <string name="shizuku_status_user_service_bound">Shell UserService: Connected</string>
+    <string name="shizuku_status_user_service_standby">Shell UserService: Standby</string>
+    <string name="shizuku_status_uid_root">Root (UID 0)</string>
+    <string name="shizuku_status_uid_adb">ADB (UID 2000)</string>
+    <string name="shizuku_status_version_badge">Shizuku v%1$d</string>
+    <string name="shizuku_status_vdisplay_active">Virtual display #%1$d active</string>
+
+    <string name="shizuku_btn_request_permission">Request Shizuku Permission</string>
+    <string name="shizuku_btn_permission_granted">Shizuku Authorized</string>
+    <string name="shizuku_btn_refresh">Refresh Status</string>
+    <string name="shizuku_guide_start">Open the Shizuku app and start it via Wireless debugging (or ADB), then tap Refresh Status.</string>
+
+    <string name="shizuku_display_mode_label">Target display mode</string>
+    <string name="shizuku_display_virtual">Virtual Display (Experimental)</string>
+    <string name="shizuku_display_main">Main Screen (Recommended)</string>
+    <string name="shizuku_display_virtual_hint">Experimental. Attempts to launch apps on an isolated background virtual display (visual-only on most ROMs). Automatically falls back to the main screen if blocked by the OEM.</string>
+    <string name="shizuku_display_main_hint">Recommended. Controls apps directly on your phone’s main display with full UI tree reading and maximum reliability across Android 11–16 OEM ROMs.</string>
+
+    <string name="shizuku_btn_self_check">Self-check: Capture screen &amp; read UI</string>
+    <string name="shizuku_self_check_hint">Runs a local screen inspection via Shizuku to verify UI tree dump and screenshot capture directly on this phone.</string>
+    <string name="shizuku_self_check_pass">Self-check passed: %1$d UI elements · screenshot %2$d KB</string>
+    <string name="shizuku_self_check_pass_no_shot">Self-check parsed %1$d UI elements (screenshot unavailable).</string>
+    <string name="shizuku_self_check_fail">Self-check failed: %1$s</string>
+
+    <string name="shizuku_notice_permission_requested">Shizuku permission prompt sent. Confirm in the dialog, then tap Refresh Status.</string>
+    <string name="shizuku_notice_already_granted">Shizuku permission is already granted.</string>
+    <string name="shizuku_err_not_running">Shizuku service is not running. Start Shizuku first, then try again.</string>
+    <string name="shizuku_notice_ready">Built-in Shizuku is ready and UserService connected.</string>
+    <string name="shizuku_notice_armed_auto_tool">Biometric signature verified (%1$s). Cloud screen control is armed and phone_vscreen_run has been enabled automatically.</string>
+
+    <string name="shizuku_dot_ready">Built-in Shizuku ready</string>
+    <string name="shizuku_dot_need_perm">Shizuku running · permission required</string>
+    <string name="shizuku_dot_stopped">Shizuku service not running</string>
+</resources>

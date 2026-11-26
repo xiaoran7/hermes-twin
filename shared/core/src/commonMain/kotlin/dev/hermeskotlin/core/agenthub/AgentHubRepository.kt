@@ -17,8 +17,18 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.concurrent.Volatile
 import kotlin.uuid.ExperimentalUuidApi
 import kotlin.uuid.Uuid
+
+/** Structured authentication expiry cause surfaced by [AgentHubRepository] on HTTP 401. */
+enum class AgentHubAuthExpiredReason {
+    /** A cookie-authenticated session expired; the stale cookie was cleared while preserving URL and email. */
+    CookieSessionExpired,
+    /** A Bearer-token request returned HTTP 401; background polling is paused until the token is updated. */
+    BearerTokenRejected,
+}
 
 /**
  * Coordinates [AgentHubClient], [AgentHubConfigStore], and per-session [AgentHubTranscriptFold] instances.
@@ -43,6 +53,17 @@ class AgentHubRepository(
 
     private val _lastSnapshotError = MutableStateFlow<String?>(null)
     val lastSnapshotError: StateFlow<String?> = _lastSnapshotError.asStateFlow()
+
+    private val _isSessionExpired = MutableStateFlow(false)
+    val isSessionExpired: StateFlow<Boolean> = _isSessionExpired.asStateFlow()
+
+    private val _authExpiredReason = MutableStateFlow<AgentHubAuthExpiredReason?>(null)
+    val authExpiredReason: StateFlow<AgentHubAuthExpiredReason?> = _authExpiredReason.asStateFlow()
+
+    // Monotonic session generation incremented on sign-out, clear, origin change, or account switch
+    // to fence in-flight HTTP calls from mutating state after credentials change.
+    @Volatile
+    private var sessionEpoch: Long = 0L
 
     // Single-flight gate for snapshot polling: at most one /v3/remote/sessions call is ever active.
     private val snapshotGate = Mutex()
@@ -73,15 +94,140 @@ class AgentHubRepository(
     internal suspend fun trackedSessionCount(): Int = sessionsMapMutex.withLock { sessionTrackers.size }
 
     suspend fun saveConfig(next: AgentHubConfig): AgentHubConfig {
-        val saved = configStore.save(next)
-        _lastSnapshotError.value = null
+        val previous = configStore.load()
+        val normalizedNext = if (next.baseUrl.isNotBlank()) {
+            runCatching { validateAgentHubEndpoint(next.baseUrl).baseUrl }
+                .getOrNull()
+                ?.let { next.copy(baseUrl = it) }
+                ?: next
+        } else {
+            next
+        }
+        val saved = configStore.save(normalizedNext)
+        val originChanged = agentHubOriginKey(previous.baseUrl) != agentHubOriginKey(saved.baseUrl)
+        val authIdentityChanged = previous.bearerToken != saved.bearerToken ||
+            previous.sessionCookie != saved.sessionCookie ||
+            !previous.accountEmail.equals(saved.accountEmail, ignoreCase = true) ||
+            previous.cfClientId != saved.cfClientId ||
+            previous.cfClientSecret != saved.cfClientSecret
+        if (originChanged || authIdentityChanged) {
+            resetInMemorySessionState()
+        } else {
+            _lastSnapshotError.value = null
+            clearAuthExpired()
+        }
         return saved
     }
 
+    /**
+     * Authenticates with AgentHub via `POST /v1/auth/login` and persists ONLY the normalized
+     * gateway URL, returned session cookie, and account email (never the plaintext password).
+     */
+    suspend fun loginWithPassword(
+        baseUrl: String,
+        email: String,
+        password: String,
+        cfClientId: String = "",
+        cfClientSecret: String = "",
+    ): Result<AgentHubLoginResult> {
+        val endpoint = runCancellable { validateAgentHubEndpoint(baseUrl) }
+            .getOrElse { return Result.failure(it) }
+        val result = runCancellable {
+            client.login(
+                baseUrl = endpoint.baseUrl,
+                email = email,
+                password = password,
+                cfAccessClientId = cfClientId,
+                cfAccessClientSecret = cfClientSecret,
+            )
+        }
+        val login = result.getOrElse { return Result.failure(it) }
+        val previous = configStore.load()
+        val next = AgentHubConfig(
+            baseUrl = endpoint.baseUrl,
+            bearerToken = "",
+            cfClientId = cfClientId,
+            cfClientSecret = cfClientSecret,
+            pollIntervalSeconds = previous.pollIntervalSeconds,
+            sessionCookie = login.sessionCookie,
+            accountEmail = login.email,
+        )
+        val saved = configStore.save(next, replaceSessionForNewOrigin = true)
+        val originChanged = agentHubOriginKey(previous.baseUrl) != agentHubOriginKey(saved.baseUrl)
+        val accountChanged = !previous.accountEmail.equals(saved.accountEmail, ignoreCase = true)
+        val switchedFromBearer = previous.bearerToken.isNotBlank()
+        if (originChanged || accountChanged || switchedFromBearer) {
+            resetInMemorySessionState()
+        } else {
+            _lastSnapshotError.value = null
+            clearAuthExpired()
+        }
+        return Result.success(login)
+    }
+
+    /**
+     * Immediately clears local credentials and in-memory session state inside [NonCancellable],
+     * then attempts a bounded best-effort remote `POST /v1/auth/logout` so cancellation or offline
+     * networks can never leave cookies or tokens persisted on disk.
+     */
+    suspend fun signOut() {
+        val current = withContext(NonCancellable) {
+            val loaded = configStore.load()
+            configStore.save(
+                loaded.copy(
+                    bearerToken = "",
+                    sessionCookie = "",
+                    accountEmail = "",
+                ),
+            )
+            resetInMemorySessionState()
+            loaded
+        }
+        bestEffortRemoteLogout(current)
+    }
+
+    /**
+     * Immediately wipes all local AgentHub config and in-memory session state inside [NonCancellable],
+     * then revokes the server cookie session via best-effort `POST /v1/auth/logout` if one was active.
+     */
     suspend fun clearConfig() {
-        configStore.clear()
+        val current = withContext(NonCancellable) {
+            val loaded = configStore.load()
+            configStore.clear()
+            resetInMemorySessionState()
+            loaded
+        }
+        if (current.hasSessionCookie) {
+            bestEffortRemoteLogout(current)
+        }
+    }
+
+    private suspend fun bestEffortRemoteLogout(snapshot: AgentHubConfig) {
+        if (!snapshot.hasSessionCookie && snapshot.bearerToken.isBlank()) return
+        try {
+            withTimeoutOrNull(LOGOUT_TIMEOUT_MS) {
+                client.logout(snapshot)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Local credentials are already cleared; ignore transport failures during remote revoke.
+        }
+    }
+
+    private fun clearAuthExpired() {
+        _isSessionExpired.value = false
+        _authExpiredReason.value = null
+    }
+
+    private suspend fun resetInMemorySessionState() {
+        sessionEpoch++
+        snapshotGate.withLock {
+            inFlightSnapshot = null
+        }
         _snapshot.value = AgentHubSnapshot()
         _lastSnapshotError.value = null
+        clearAuthExpired()
         sessionsMapMutex.withLock {
             sessionTrackers.values.forEach { tracker ->
                 tracker.mutex.withLock {
@@ -133,7 +279,7 @@ class AgentHubRepository(
      * Immediately returns `null` when another snapshot fetch is already running so polls never queue up.
      */
     suspend fun pollSnapshotIfIdle(): Result<AgentHubSnapshot>? {
-        if (!config.value.isConfigured) return null
+        if (!config.value.isConfigured || _isSessionExpired.value) return null
         val deferred = snapshotGate.withLock {
             val existing = inFlightSnapshot
             if (existing != null && !existing.isCancelled) return null
@@ -146,10 +292,12 @@ class AgentHubRepository(
     fun startSnapshotPolling(scope: CoroutineScope): Job = scope.launch {
         isConfigLoaded.first { it }
         while (currentCoroutineContext().isActive) {
+            if (_isSessionExpired.value) break
             val currentConfig = config.value
             if (currentConfig.isConfigured) {
                 pollSnapshotIfIdle()
             }
+            if (_isSessionExpired.value) break
             val intervalSeconds = currentConfig.pollIntervalSeconds
                 .coerceIn(MIN_AGENTHUB_POLL_INTERVAL_SECONDS, MAX_AGENTHUB_POLL_INTERVAL_SECONDS)
             delay(intervalSeconds * 1_000L)
@@ -173,9 +321,16 @@ class AgentHubRepository(
 
     /** Fetches fresh metadata for a single remote session and updates the cached snapshot entry if present. */
     suspend fun fetchSessionDetail(runnerId: String, hubId: String): Result<AgentHubSession> {
+        val epochAtStart = sessionEpoch
         val currentConfig = config.value
         val result = runCancellable { client.fetchSession(currentConfig, runnerId, hubId) }
-        val rawDetail = result.getOrElse { return Result.failure(it) }
+        val rawDetail = result.getOrElse { err ->
+            handleUnauthorizedIfNeeded(err, currentConfig, epochAtStart)
+            return Result.failure(err)
+        }
+        if (sessionEpoch != epochAtStart) {
+            return Result.success(rawDetail)
+        }
         val current = _snapshot.value
         val existingSession = current.sessions.firstOrNull {
             it.runnerId == rawDetail.runnerId && it.hubSessionId == rawDetail.hubSessionId
@@ -200,6 +355,7 @@ class AgentHubRepository(
         _snapshot.value = current.copy(sessions = updatedSessions)
         val tracker = getOrCreateTracker(runnerId, hubId)
         tracker.mutex.withLock {
+            if (sessionEpoch != epochAtStart) return@withLock
             tracker.state.value = if (detail.pendingApproval != null) {
                 tracker.fold.seedPendingApproval(detail)
             } else {
@@ -218,11 +374,15 @@ class AgentHubRepository(
         hubId: String,
         limit: Int = AgentHubClient.DEFAULT_EVENTS_LIMIT,
     ): Result<AgentHubTranscriptState> {
+        val epochAtStart = sessionEpoch
         val tracker = getOrCreateTracker(runnerId, hubId)
         return tracker.mutex.withLock {
             val currentConfig = config.value
             var pagesFetched = 0
             while (pagesFetched < MAX_PAGES_PER_POLL) {
+                if (sessionEpoch != epochAtStart) {
+                    return@withLock Result.success(tracker.state.value)
+                }
                 val pageResult = runCancellable {
                     client.fetchEventsPage(
                         config = currentConfig,
@@ -233,7 +393,11 @@ class AgentHubRepository(
                     )
                 }
                 val page = pageResult.getOrElse { error ->
+                    handleUnauthorizedIfNeeded(error, currentConfig, epochAtStart)
                     return@withLock Result.failure(error)
+                }
+                if (sessionEpoch != epochAtStart) {
+                    return@withLock Result.success(tracker.state.value)
                 }
                 if (page.truncated) {
                     tracker.fold.reset()
@@ -270,11 +434,13 @@ class AgentHubRepository(
         hostGeneration: Long = 0L,
         clientCmdId: String = newClientCmdId(),
     ): Result<AgentHubCommandResult> {
+        val epochAtStart = sessionEpoch
         val currentConfig = config.value
         val resolvedGen = resolveHostGeneration(runnerId, hubId, hostGeneration)
         val result = runCancellable {
             client.sendPrompt(currentConfig, runnerId, hubId, text, clientCmdId, resolvedGen)
         }
+        result.onFailure { handleUnauthorizedIfNeeded(it, currentConfig, epochAtStart) }
         if (result.isSuccess) {
             pollSessionEvents(runnerId, hubId)
         }
@@ -290,11 +456,13 @@ class AgentHubRepository(
         hostGeneration: Long = 0L,
         clientCmdId: String = newClientCmdId(),
     ): Result<AgentHubCommandResult> {
+        val epochAtStart = sessionEpoch
         val currentConfig = config.value
         val resolvedGen = resolveHostGeneration(runnerId, hubId, hostGeneration)
         val result = runCancellable {
             client.respondApproval(currentConfig, runnerId, hubId, requestId, decision, clientCmdId, resolvedGen)
         }
+        result.onFailure { handleUnauthorizedIfNeeded(it, currentConfig, epochAtStart) }
         if (result.isSuccess) {
             pollSessionEvents(runnerId, hubId)
         }
@@ -310,11 +478,13 @@ class AgentHubRepository(
         hostGeneration: Long = 0L,
         clientCmdId: String = newClientCmdId(),
     ): Result<AgentHubCommandResult> {
+        val epochAtStart = sessionEpoch
         val currentConfig = config.value
         val resolvedGen = resolveHostGeneration(runnerId, hubId, hostGeneration)
         val result = runCancellable {
             client.answerQuestion(currentConfig, runnerId, hubId, requestId, answer, clientCmdId, resolvedGen)
         }
+        result.onFailure { handleUnauthorizedIfNeeded(it, currentConfig, epochAtStart) }
         if (result.isSuccess) {
             pollSessionEvents(runnerId, hubId)
         }
@@ -328,11 +498,13 @@ class AgentHubRepository(
         hostGeneration: Long = 0L,
         clientCmdId: String = newClientCmdId(),
     ): Result<AgentHubCommandResult> {
+        val epochAtStart = sessionEpoch
         val currentConfig = config.value
         val resolvedGen = resolveHostGeneration(runnerId, hubId, hostGeneration)
         val result = runCancellable {
             client.interruptTurn(currentConfig, runnerId, hubId, clientCmdId, resolvedGen)
         }
+        result.onFailure { handleUnauthorizedIfNeeded(it, currentConfig, epochAtStart) }
         if (result.isSuccess) {
             pollSessionEvents(runnerId, hubId)
         }
@@ -353,14 +525,23 @@ class AgentHubRepository(
     private suspend fun executeLeaderSnapshotFetch(
         deferred: CompletableDeferred<Result<AgentHubSnapshot>>,
     ): Result<AgentHubSnapshot> {
+        val epochAtStart = sessionEpoch
+        val attemptedConfig = config.value
         _isRefreshingSnapshot.value = true
         return try {
-            val result = runCancellable { client.fetchSnapshot(config.value) }
+            val result = runCancellable { client.fetchSnapshot(attemptedConfig) }
             result.onSuccess { fresh ->
-                _snapshot.value = fresh
-                _lastSnapshotError.value = null
+                if (sessionEpoch == epochAtStart && isSameActiveCredential(attemptedConfig, config.value)) {
+                    _snapshot.value = fresh
+                    _lastSnapshotError.value = null
+                    clearAuthExpired()
+                }
             }.onFailure { err ->
-                _lastSnapshotError.value = err.message ?: "Failed to refresh AgentHub sessions."
+                if (handleUnauthorizedIfNeeded(err, attemptedConfig, epochAtStart)) {
+                    _lastSnapshotError.value = null
+                } else if (sessionEpoch == epochAtStart) {
+                    _lastSnapshotError.value = err.message ?: "Failed to refresh AgentHub sessions."
+                }
             }
             deferred.complete(result)
             result
@@ -378,6 +559,53 @@ class AgentHubRepository(
             }
         }
     }
+
+    /**
+     * Handles HTTP 401 responses for the active gateway session:
+     * - Cookie auth: clears ONLY the stale `sessionCookie` from persisted config (preserving `baseUrl`
+     *   and `accountEmail` for quick re-sign-in) and marks [isSessionExpired] with [AgentHubAuthExpiredReason.CookieSessionExpired].
+     * - Bearer auth: marks [isSessionExpired] with [AgentHubAuthExpiredReason.BearerTokenRejected]
+     *   so background polling stops hammering 401s until the token is updated.
+     */
+    private suspend fun handleUnauthorizedIfNeeded(
+        error: Throwable,
+        attemptedConfig: AgentHubConfig,
+        epochAtStart: Long,
+    ): Boolean {
+        if (error !is AgentHubException.Authentication || error.statusCode != 401) return false
+        if (sessionEpoch != epochAtStart) return false
+        if (_isSessionExpired.value) return true
+
+        val current = config.value
+        if (attemptedConfig.hasSessionCookie) {
+            val sameCookieSession = agentHubOriginKey(current.baseUrl) == agentHubOriginKey(attemptedConfig.baseUrl) &&
+                current.sessionCookie == attemptedConfig.sessionCookie
+            if (!sameCookieSession) return false
+            withContext(NonCancellable) {
+                configStore.save(current.copy(sessionCookie = ""))
+                _authExpiredReason.value = AgentHubAuthExpiredReason.CookieSessionExpired
+                _isSessionExpired.value = true
+                _lastSnapshotError.value = null
+            }
+            return true
+        }
+        if (attemptedConfig.bearerToken.isNotBlank()) {
+            val sameBearerSession = agentHubOriginKey(current.baseUrl) == agentHubOriginKey(attemptedConfig.baseUrl) &&
+                !current.hasSessionCookie &&
+                current.bearerToken == attemptedConfig.bearerToken
+            if (!sameBearerSession) return false
+            _authExpiredReason.value = AgentHubAuthExpiredReason.BearerTokenRejected
+            _isSessionExpired.value = true
+            _lastSnapshotError.value = null
+            return true
+        }
+        return false
+    }
+
+    private fun isSameActiveCredential(attempted: AgentHubConfig, current: AgentHubConfig): Boolean =
+        agentHubOriginKey(attempted.baseUrl) == agentHubOriginKey(current.baseUrl) &&
+            attempted.sessionCookie == current.sessionCookie &&
+            attempted.bearerToken == current.bearerToken
 
     private suspend fun getOrCreateTracker(runnerId: String, hubId: String): SessionTracker {
         val key = "$runnerId/$hubId"
@@ -417,6 +645,7 @@ class AgentHubRepository(
 
     companion object {
         private const val MAX_PAGES_PER_POLL = 4
+        private const val LOGOUT_TIMEOUT_MS = 5_000L
         const val MAX_SESSION_TRACKERS = 16
 
         @OptIn(ExperimentalUuidApi::class)

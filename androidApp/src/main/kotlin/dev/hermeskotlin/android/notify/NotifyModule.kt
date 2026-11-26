@@ -5,6 +5,8 @@ import dev.hermeskotlin.android.phone.AndroidPhoneTools
 import dev.hermeskotlin.android.phone.ChatTargets
 import dev.hermeskotlin.android.phone.Geofences
 import dev.hermeskotlin.android.security.BiometricGuard
+import dev.hermeskotlin.android.shizuku.ShizukuManager
+import dev.hermeskotlin.android.shizuku.ShizukuScreenExecutor
 import dev.hermeskotlin.android.solum.NotifSpoolDrainer
 import dev.hermeskotlin.android.solum.TwinAlarmScheduler
 import dev.hermeskotlin.android.vscreen.AndroidVScreenToolHandler
@@ -12,6 +14,7 @@ import dev.hermeskotlin.core.phone.CallOpeners
 import dev.hermeskotlin.core.phone.WatchedPlaces
 import dev.hermeskotlin.core.schedule.ScheduleAlarmSync
 import dev.hermeskotlin.core.schedule.ScheduleSpoolDrainer
+import dev.hermeskotlin.core.vscreen.NativeShizukuBridge
 import dev.hermeskotlin.core.vscreen.PhoneControlGuard
 import dev.hermeskotlin.android.phone.PhoneConfirmations
 import dev.hermeskotlin.android.push.PushListener
@@ -61,6 +64,8 @@ val notifyModule = module {
     single { PushListener(androidContext(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
     single { PushSetup(get(), get(), get(), get(), get(), get(), deviceName = { Build.MODEL ?: "Android phone" }) }
     single(createdAtStart = true) { BiometricGuard(androidApplication()) } bind PhoneControlGuard::class
+    single { ShizukuManager(androidContext()) }
+    single { ShizukuScreenExecutor(androidContext(), get()) } bind NativeShizukuBridge::class
     single { AndroidVScreenToolHandler(get()) }
     single { TwinAlarmScheduler(androidContext()) } bind ScheduleAlarmSync::class
     single { NotifSpoolDrainer(androidContext(), get(), get(), get()) } bind ScheduleSpoolDrainer::class

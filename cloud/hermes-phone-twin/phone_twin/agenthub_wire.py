@@ -5,10 +5,13 @@ from __future__ import annotations
 import ipaddress
 import json
 import re
+import time
+from datetime import timezone
+from email.utils import parsedate_to_datetime
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
-from .hermes_compat import clamp_text, redact_text
+from .hermes_compat import redact_text
 
 MAX_RESPONSE_CHARS = 12_000
 MAX_RESPONSE_BYTES = 4 * 1024 * 1024
@@ -18,6 +21,15 @@ MAX_PROMPT_CHARS = 4000
 
 _ID_RE = re.compile(r"^(?!\.{1,2}$)[A-Za-z0-9_.:-]{1,128}$")
 _HOST_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+ALLOWED_SESSION_COOKIES = frozenset({"agent_pulse_session", "__Host-agent_pulse_session"})
+_ALLOWED_COOKIE_PREFIXES = ("__Host-agent_pulse_session=", "agent_pulse_session=")
+_MIN_SECRET_VARIANT_LEN = 8
+# RFC 6265 cookie-octet characters (no whitespace, semicolons, commas, quotes, backslashes, or CR/LF/CTLs).
+_COOKIE_VALUE_RE = re.compile(r"^[!#$%&'()*+\-./0-9:<=>?@A-Z\[\]^_`a-z{|}~]{1,4096}$")
+_BARE_TOKEN_SEG_RE = re.compile(r"^[A-Za-z0-9+/_-]+$")
+_BARE_BASE64_PADDED_RE = re.compile(r"^[A-Za-z0-9+/_-]+={1,2}$")
+_MAX_AGE_RE = re.compile(r"^-?\d+$")
+_NETSCAPE_DATE_RE = re.compile(r"\b(\d{1,2})-([A-Za-z]{3})-(\d{2,4})\b")
 _PLAIN_HTTP_SUFFIXES = (".ts.net", ".local", ".lan")
 _PLAIN_HTTP_V4_NETS = (
     ipaddress.ip_network("127.0.0.0/8"),
@@ -92,6 +104,169 @@ def validate_agenthub_url(raw_url: str) -> str:
     return f"{scheme}://{formatted_host}{port_suffix}"
 
 
+def is_valid_cookie_pair(name: str, value: str, *, scheme: str) -> bool:
+    """Validate an AgentHub session cookie name/value pair and enforce HTTPS-only for ``__Host-`` cookies."""
+    if name not in ALLOWED_SESSION_COOKIES:
+        return False
+    if name.startswith("__Host-") and scheme != "https":
+        return False
+    return bool(value and _COOKIE_VALUE_RE.match(value))
+
+
+def _is_bare_base64_token(cleaned: str) -> bool:
+    """True only for bare Base64/URL-safe Base64 tokens with valid trailing ``=``/``==`` padding."""
+    if len(cleaned) < _MIN_SECRET_VARIANT_LEN or not cleaned.endswith("="):
+        return False
+    segments = cleaned.split(".")
+    if any(not seg or "=" in seg or not _BARE_TOKEN_SEG_RE.match(seg) for seg in segments[:-1]):
+        return False
+    last = segments[-1]
+    return len(last) % 4 == 0 and bool(_BARE_BASE64_PADDED_RE.match(last))
+
+
+def parse_session_cookie_config(raw: str, *, scheme: str) -> Optional[Tuple[str, str]]:
+    """Parse configured session cookie (``name=value`` or bare token) with strict name/value/scheme checks."""
+    cleaned = str(raw or "").strip()
+    if not cleaned or scheme not in ("http", "https"):
+        return None
+    for allowed_name in ("__Host-agent_pulse_session", "agent_pulse_session"):
+        prefix = allowed_name + "="
+        if cleaned.startswith(prefix):
+            val = cleaned[len(prefix) :]
+            return (allowed_name, val) if is_valid_cookie_pair(allowed_name, val, scheme=scheme) else None
+    if "=" in cleaned and not _is_bare_base64_token(cleaned):
+        return None
+    if not _COOKIE_VALUE_RE.match(cleaned):
+        return None
+    cookie_name = "__Host-agent_pulse_session" if scheme == "https" else "agent_pulse_session"
+    return (cookie_name, cleaned) if is_valid_cookie_pair(cookie_name, cleaned, scheme=scheme) else None
+
+
+def _parse_expires_ts(raw_val: str) -> Optional[float]:
+    cleaned = _NETSCAPE_DATE_RE.sub(r"\1 \2 \3", raw_val.strip())
+    if not cleaned:
+        return None
+    try:
+        dt = parsedate_to_datetime(cleaned)
+    except (TypeError, ValueError, IndexError):
+        return None
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    if dt.year <= 1970:
+        return 0.0
+    return dt.timestamp()
+
+
+def _set_cookie_is_expired(attrs: List[str], now_ts: float) -> bool:
+    """RFC 6265 §5.3 expiration check (``Max-Age`` takes precedence over ``Expires``)."""
+    max_age: Optional[int] = None
+    expires_raw: Optional[str] = None
+    for attr in attrs:
+        part = attr.strip()
+        if not part or "=" not in part:
+            continue
+        k, _, v = part.partition("=")
+        key = k.strip().lower()
+        val = v.strip()
+        if key == "max-age" and _MAX_AGE_RE.match(val):
+            max_age = int(val)
+        elif key == "expires":
+            expires_raw = val
+    if max_age is not None:
+        return max_age <= 0
+    if expires_raw is not None:
+        exp_ts = _parse_expires_ts(expires_raw)
+        if exp_ts is not None and exp_ts <= now_ts:
+            return True
+    return False
+
+
+def extract_session_cookie(
+    set_cookie_headers: List[str],
+    *,
+    scheme: str,
+    now: Optional[float] = None,
+) -> Optional[Tuple[str, str]]:
+    """Extract the effective AgentHub session cookie sequentially per RFC 6265 §5.3."""
+    if scheme not in ("http", "https"):
+        return None
+    now_ts = time.time() if now is None else float(now)
+    host_cookie: Optional[str] = None
+    plain_cookie: Optional[str] = None
+    for header in set_cookie_headers:
+        if not isinstance(header, str) or "\r" in header or "\n" in header:
+            continue
+        parts = header.split(";")
+        pair = parts[0].strip()
+        if not pair or "=" not in pair:
+            continue
+        name, _, value = pair.partition("=")
+        name = name.strip()
+        if name not in ALLOWED_SESSION_COOKIES:
+            continue
+        if name == "__Host-agent_pulse_session" and scheme != "https":
+            continue
+        if not value.strip() or _set_cookie_is_expired(parts[1:], now_ts):
+            if name == "__Host-agent_pulse_session":
+                host_cookie = None
+            else:
+                plain_cookie = None
+            continue
+        if not is_valid_cookie_pair(name, value, scheme=scheme):
+            continue
+        if name == "__Host-agent_pulse_session":
+            host_cookie = value
+        else:
+            plain_cookie = value
+    if scheme == "https" and host_cookie is not None:
+        return "__Host-agent_pulse_session", host_cookie
+    if plain_cookie is not None:
+        return "agent_pulse_session", plain_cookie
+    return None
+
+
+def cookie_secret_variants(raw_cookie: str, parsed: Optional[Tuple[str, str]] = None) -> List[str]:
+    """Return secret substrings (>= 8 chars) for redaction without splitting bare Base64 padding."""
+    out: List[str] = []
+
+    def _add(candidate: str) -> None:
+        if len(candidate) >= _MIN_SECRET_VARIANT_LEN and candidate not in out:
+            out.append(candidate)
+
+    cleaned = str(raw_cookie or "").strip()
+    if cleaned:
+        _add(cleaned)
+        for prefix in _ALLOWED_COOKIE_PREFIXES:
+            if cleaned.startswith(prefix):
+                _add(cleaned[len(prefix) :].strip())
+                break
+    if parsed is not None:
+        c_name, c_val = parsed
+        if c_val:
+            _add(c_val)
+            _add(f"{c_name}={c_val}")
+    return out
+
+
+def _read_bounded_response(resp: Any, max_bytes: int = MAX_RESPONSE_BYTES) -> Tuple[Optional[bytes], Optional[str]]:
+    """Stream an ``httpx.Response`` body enforcing ``max_bytes``."""
+    raw_len = resp.headers.get("content-length")
+    if raw_len is not None:
+        try:
+            if int(raw_len) > max_bytes:
+                return None, "AgentHub response exceeded 4 MiB safety limit."
+        except ValueError:
+            pass
+    buf = bytearray()
+    for chunk in resp.iter_bytes():
+        if len(buf) + len(chunk) > max_bytes:
+            return None, "AgentHub response exceeded 4 MiB safety limit."
+        buf.extend(chunk)
+    return bytes(buf), None
+
+
 def _is_strict_int(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
@@ -110,14 +285,16 @@ def _normalize_host_generation(value: Any) -> Optional[str]:
 
 def _redact_with_secrets(text: str, secrets: Tuple[str, ...] = ()) -> str:
     cleaned = redact_text(text)
-    for secret in secrets:
-        if secret and secret in cleaned:
+    for secret in sorted({s for s in secrets if s}, key=len, reverse=True):
+        if secret in cleaned:
             cleaned = cleaned.replace(secret, "[REDACTED]")
     return cleaned
 
 
 def _clamp_with_secrets(value: Any, max_chars: int, secrets: Tuple[str, ...] = ()) -> str:
-    text = clamp_text(value, max_chars, redact=False)
+    """Strip control chars, redact ALL secrets FIRST, and only then clamp to ``max_chars``."""
+    text = "" if value is None else str(value)
+    text = "".join(ch for ch in text if ch.isprintable() or ch in ("\n", "\t")).strip()
     text = _redact_with_secrets(text, secrets)
     if len(text) <= max_chars:
         return text
@@ -386,3 +563,61 @@ def _project_event(raw: dict, secrets: Tuple[str, ...]) -> dict:
         if compact_params:
             out["params"] = compact_params
     return out
+
+
+def _schema(name: str, description: str, properties: dict, required: Optional[List[str]] = None) -> dict:
+    params: dict = {"type": "object", "properties": properties, "additionalProperties": False}
+    if required:
+        params["required"] = required
+    return {"name": name, "description": description, "parameters": params}
+
+
+AGENTHUB_SCHEMAS = {
+    "agenthub_list_sessions": _schema(
+        "agenthub_list_sessions",
+        "List remote AgentHub v3 sessions across connected runners (unwraps binding & runner hello pending approvals/questions).",
+        {
+            "status": {"type": "string", "maxLength": 40},
+            "runner_id": {"type": "string", "maxLength": 128},
+            "machine_id": {"type": "string", "maxLength": 128},
+            "limit": {"type": "integer", "minimum": 1, "maximum": MAX_SESSIONS},
+        },
+    ),
+    "agenthub_read_session": _schema(
+        "agenthub_read_session",
+        "Read recent redacted Remote v3 events from an AgentHub session using cursor pagination.",
+        {
+            "runner_id": {"type": "string", "minLength": 1, "maxLength": 128},
+            "hub_session_id": {"type": "string", "minLength": 1, "maxLength": 128},
+            "after": {"type": "integer", "minimum": 0},
+            "limit": {"type": "integer", "minimum": 1, "maximum": MAX_EVENTS},
+        },
+        ["runner_id", "hub_session_id"],
+    ),
+    "agenthub_send_prompt": _schema(
+        "agenthub_send_prompt",
+        "Dispatch a Remote v3 send_prompt (and/or interrupt) command to a running AgentHub session.",
+        {
+            "runner_id": {"type": "string", "minLength": 1, "maxLength": 128},
+            "hub_session_id": {"type": "string", "minLength": 1, "maxLength": 128},
+            "prompt": {"type": "string", "maxLength": MAX_PROMPT_CHARS},
+            "host_generation": {"type": "string", "maxLength": 128},
+            "interrupt": {"type": "boolean"},
+        },
+        ["runner_id", "hub_session_id", "prompt"],
+    ),
+    "agenthub_approve": _schema(
+        "agenthub_approve",
+        "Resolve a pending AgentHub Remote v3 approval or answer a pending question (is_question=true).",
+        {
+            "runner_id": {"type": "string", "minLength": 1, "maxLength": 128},
+            "hub_session_id": {"type": "string", "minLength": 1, "maxLength": 128},
+            "approval_id": {"type": "string", "minLength": 1, "maxLength": 128},
+            "decision": {"type": "string", "enum": ["approve", "deny"]},
+            "host_generation": {"type": "string", "maxLength": 128},
+            "answer": {"type": "string", "maxLength": MAX_PROMPT_CHARS},
+            "is_question": {"type": "boolean"},
+        },
+        ["runner_id", "hub_session_id", "approval_id"],
+    ),
+}

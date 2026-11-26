@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 内置 Shizuku SDK 控屏文案（手机控屏页面）。 -->
+    <string name="shizuku_backend_section">控屏引擎</string>
+    <string name="shizuku_backend_native">内置 Shizuku</string>
+    <string name="shizuku_backend_external">外部 Agent-VScreen</string>
+    <string name="shizuku_backend_native_hint">推荐，无需安装外部 App。直接通过内置 Shizuku 驱动后台虚拟副屏或主屏操控。</string>
+    <string name="shizuku_backend_external_hint">高级模式。通过本机回环或 Tailscale 连接外部 Agent-VScreen HTTP 服务。</string>
+    <string name="shizuku_intro_native">通过内置 Shizuku 在后台虚拟副屏或主屏自动操控应用，无需额外安装外部控屏 App。云端远程控屏默认锁定，需经本机硬件生物识别验证后才会激活。</string>
+
+    <string name="shizuku_section_status">内置 Shizuku 状态</string>
+    <string name="shizuku_status_service_label">Shizuku 服务</string>
+    <string name="shizuku_status_running">已运行</string>
+    <string name="shizuku_status_stopped">未运行</string>
+    <string name="shizuku_status_permission_label">授权状态</string>
+    <string name="shizuku_status_granted">已授权</string>
+    <string name="shizuku_status_denied">未授权</string>
+    <string name="shizuku_status_user_service_bound">特权服务：已连接</string>
+    <string name="shizuku_status_user_service_standby">特权服务：待命</string>
+    <string name="shizuku_status_uid_root">Root (UID 0)</string>
+    <string name="shizuku_status_uid_adb">ADB (UID 2000)</string>
+    <string name="shizuku_status_version_badge">Shizuku v%1$d</string>
+    <string name="shizuku_status_vdisplay_active">后台副屏 #%1$d 运行中</string>
+
+    <string name="shizuku_btn_request_permission">申请 Shizuku 权限</string>
+    <string name="shizuku_btn_permission_granted">已获得 Shizuku 权限</string>
+    <string name="shizuku_btn_refresh">刷新状态</string>
+    <string name="shizuku_guide_start">请先打开 Shizuku 应用并通过无线调试（或 ADB）启动服务，再点击“刷新状态”。</string>
+
+    <string name="shizuku_display_mode_label">操控显示模式</string>
+    <string name="shizuku_display_virtual">虚拟屏幕（实验性）</string>
+    <string name="shizuku_display_main">主屏控制（推荐）</string>
+    <string name="shizuku_display_virtual_hint">实验性功能。尝试在独立的后台虚拟副屏启动应用（多数系统仅支持纯视觉截屏）；若系统限制副屏拉起，会自动降级回主屏执行。</string>
+    <string name="shizuku_display_main_hint">推荐。直接在手机主屏执行点击、滑动、输入与界面节点识别，兼容 Android 11–16 各大品牌系统。</string>
+
+    <string name="shizuku_btn_self_check">自检：测试截屏与读取屏幕</string>
+    <string name="shizuku_self_check_hint">通过内置 Shizuku 立即执行一次本地截屏与界面节点解析，验证控屏链路是否真正可用。</string>
+    <string name="shizuku_self_check_pass">自检通过：识别到 %1$d 个界面节点 · 截图 %2$d KB</string>
+    <string name="shizuku_self_check_pass_no_shot">自检已识别到 %1$d 个界面节点，但本次未能获取截图。</string>
+    <string name="shizuku_self_check_fail">自检失败：%1$s</string>
+
+    <string name="shizuku_notice_permission_requested">已发起 Shizuku 权限申请，请在弹窗中点击允许，随后点击刷新状态。</string>
+    <string name="shizuku_notice_already_granted">已获得 Shizuku 权限，可直接测试自检或激活云端控屏待命。</string>
+    <string name="shizuku_err_not_running">未检测到正在运行的 Shizuku 服务，请先启动 Shizuku 后重试。</string>
+    <string name="shizuku_notice_ready">内置 Shizuku 已就绪，特权服务连接正常。</string>
+    <string name="shizuku_notice_armed_auto_tool">生物识别签名已通过（%1$s），云端控屏待命已激活，并已自动开启云端控屏工具上报。</string>
+
+    <string name="shizuku_dot_ready">内置 Shizuku 已就绪</string>
+    <string name="shizuku_dot_need_perm">Shizuku 已运行 · 待授权</string>
+    <string name="shizuku_dot_stopped">Shizuku 服务未运行</string>
+</resources>

@@ -288,7 +288,14 @@ class VScreenClientTest {
             respond("""{"ok":true,"exit":0,"code":"OK","text":"launched"}""", HttpStatusCode.OK, jsonHeaders)
         }
         val store = VScreenConfigStore(InMemoryKeyValueStore(), backgroundScope)
-        store.update { it.copy(endpointUrl = "http://127.0.0.1:18765", token = "tok", armed = false) }
+        store.update {
+            it.copy(
+                endpointUrl = "http://127.0.0.1:18765",
+                token = "tok",
+                armed = false,
+                backendMode = VScreenBackendMode.EXTERNAL_AGENT_VSCREEN,
+            )
+        }
 
         var approveNext = false
         val fakeGuard = object : PhoneControlGuard {
@@ -349,7 +356,14 @@ class VScreenClientTest {
         }
 
         val store = VScreenConfigStore(InMemoryKeyValueStore(), backgroundScope)
-        store.update { it.copy(endpointUrl = "http://127.0.0.1:18765", token = "tok", armed = true) }
+        store.update {
+            it.copy(
+                endpointUrl = "http://127.0.0.1:18765",
+                token = "tok",
+                armed = true,
+                backendMode = VScreenBackendMode.EXTERNAL_AGENT_VSCREEN,
+            )
+        }
         val controller = VScreenController(client, store, UnavailablePhoneControlGuard, backgroundScope)
 
         val inFlight = async {

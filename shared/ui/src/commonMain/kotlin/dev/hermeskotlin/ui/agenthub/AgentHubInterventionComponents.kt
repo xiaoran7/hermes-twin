@@ -38,6 +38,7 @@ import com.composables.icons.lucide.X
 import com.composeunstyled.Text
 import com.composeunstyled.UnstyledIcon
 import com.composeunstyled.theme.Theme
+import dev.hermeskotlin.core.agenthub.AgentHubAuthExpiredReason
 import dev.hermeskotlin.core.agenthub.AgentHubIntervention
 import dev.hermeskotlin.core.agenthub.InterventionKind
 import dev.hermeskotlin.designsystem.accentSoft
@@ -377,6 +378,52 @@ internal fun DetailNoticeStrip(
             onClick = onDismiss,
             tint = fg,
             iconSize = 16.dp,
+        )
+    }
+    Spacer(Modifier.height(2.dp))
+}
+
+@Composable
+internal fun SessionExpiredBanner(
+    reason: AgentHubAuthExpiredReason?,
+    onReauthenticate: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val isBearer = reason == AgentHubAuthExpiredReason.BearerTokenRejected
+    val shape = RoundedCornerShape(Theme[radii][radiusMedium])
+    Row(
+        modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(Theme[colors][warningSoft], shape)
+            .border(1.dp, Theme[colors][warning], shape)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        UnstyledIcon(
+            imageVector = Lucide.ShieldAlert,
+            contentDescription = null,
+            tint = Theme[colors][warning],
+            modifier = Modifier.size(16.dp),
+        )
+        Text(
+            text = stringResource(
+                if (isBearer) Res.string.agenthub_token_expired_banner
+                else Res.string.agenthub_session_expired_banner,
+            ),
+            style = Theme[typography][bodySmall].copy(fontWeight = FontWeight.Medium),
+            color = Theme[colors][textColor],
+            modifier = Modifier.weight(1f),
+        )
+        Button(
+            text = stringResource(
+                if (isBearer) Res.string.agenthub_update_token
+                else Res.string.agenthub_sign_in_again,
+            ),
+            onClick = onReauthenticate,
+            variant = ButtonVariant.Primary,
+            size = ButtonSize.Small,
         )
     }
     Spacer(Modifier.height(2.dp))

@@ -32,6 +32,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.composeunstyled.Text
 import com.composeunstyled.theme.Theme
 import dev.hermeskotlin.core.vscreen.BiometricProof
+import dev.hermeskotlin.core.vscreen.NativeShizukuState
+import dev.hermeskotlin.core.vscreen.ShizukuDisplayMode
+import dev.hermeskotlin.core.vscreen.VScreenBackendMode
 import dev.hermeskotlin.core.vscreen.VScreenConfig
 import dev.hermeskotlin.core.vscreen.VScreenRunRecord
 import dev.hermeskotlin.core.vscreen.VScreenStatus
@@ -60,8 +63,8 @@ import org.koin.compose.viewmodel.koinViewModel
 import kotlin.time.Clock
 
 /**
- * Settings / Sidebar → Phone Control screen for managing Shizuku VirtualDisplay (Agent-VScreen),
- * StrongBox/TEE biometric arming, emergency kill-switch, and `--keep wake` event relay.
+ * Settings / Sidebar → Phone Control screen for managing built-in Shizuku SDK screen automation
+ * (or optional external Agent-VScreen), StrongBox/TEE biometric arming, and emergency kill-switch.
  */
 @Composable
 fun PhoneControlScreen(
@@ -70,6 +73,7 @@ fun PhoneControlScreen(
 ) {
     val config by viewModel.config.collectAsStateWithLifecycle()
     val status by viewModel.status.collectAsStateWithLifecycle()
+    val shizukuState by viewModel.shizukuState.collectAsStateWithLifecycle()
     val recentRuns by viewModel.recentRuns.collectAsStateWithLifecycle()
     val wakeEvents by viewModel.wakeEvents.collectAsStateWithLifecycle()
     val activeRunCount by viewModel.activeRunCount.collectAsStateWithLifecycle()
@@ -87,6 +91,7 @@ fun PhoneControlScreen(
     PhoneControlView(
         config = config,
         status = status,
+        shizukuState = shizukuState,
         recentRuns = recentRuns,
         wakeEvents = wakeEvents,
         activeRunCount = activeRunCount,
@@ -97,6 +102,10 @@ fun PhoneControlScreen(
         tokenField = viewModel.tokenField,
         copiedPackage = copiedPackage,
         onBack = onBack,
+        onBackendModeChange = viewModel::setBackendMode,
+        onDisplayModeChange = viewModel::setDisplayMode,
+        onRequestShizukuPermission = viewModel::requestShizukuPermission,
+        onRunSelfCheck = viewModel::runSelfCheck,
         onAutoProbeChange = viewModel::setAutoProbeLocalPorts,
         onSaveAndProbe = viewModel::saveAndProbe,
         onRefreshStatus = { viewModel.probeStatus(silent = false) },
@@ -119,6 +128,7 @@ fun PhoneControlScreen(
 internal fun PhoneControlView(
     config: VScreenConfig,
     status: VScreenStatus,
+    shizukuState: NativeShizukuState,
     recentRuns: List<VScreenRunRecord>,
     wakeEvents: List<VScreenWakeEvent>,
     activeRunCount: Int,
@@ -129,6 +139,10 @@ internal fun PhoneControlView(
     tokenField: TextFieldState,
     copiedPackage: Boolean,
     onBack: () -> Unit,
+    onBackendModeChange: (VScreenBackendMode) -> Unit,
+    onDisplayModeChange: (ShizukuDisplayMode) -> Unit,
+    onRequestShizukuPermission: () -> Unit,
+    onRunSelfCheck: () -> Unit,
     onAutoProbeChange: (Boolean) -> Unit,
     onSaveAndProbe: () -> Unit,
     onRefreshStatus: () -> Unit,
@@ -160,7 +174,13 @@ internal fun PhoneControlView(
                 verticalArrangement = Arrangement.spacedBy(22.dp),
             ) {
                 Text(
-                    stringResource(Res.string.vscreen_intro),
+                    stringResource(
+                        if (config.backendMode == VScreenBackendMode.NATIVE_SHIZUKU) {
+                            Res.string.shizuku_intro_native
+                        } else {
+                            Res.string.vscreen_intro
+                        },
+                    ),
                     style = Theme[typography][bodySmall],
                     color = Theme[colors][textTertiary],
                     modifier = Modifier.padding(horizontal = 6.dp),
@@ -176,16 +196,36 @@ internal fun PhoneControlView(
                     )
                 }
 
-                VScreenConnectionCard(
-                    config = config,
-                    status = status,
-                    uiState = uiState,
-                    endpointField = endpointField,
-                    tokenField = tokenField,
-                    onAutoProbeChange = onAutoProbeChange,
-                    onSaveAndProbe = onSaveAndProbe,
-                    onRefreshStatus = onRefreshStatus,
+                BackendModeSelectorCard(
+                    selected = config.backendMode,
+                    onSelect = onBackendModeChange,
                 )
+
+                when (config.backendMode) {
+                    VScreenBackendMode.NATIVE_SHIZUKU -> {
+                        NativeShizukuCard(
+                            config = config,
+                            shizukuState = shizukuState,
+                            uiState = uiState,
+                            onRequestPermission = onRequestShizukuPermission,
+                            onRefreshStatus = onRefreshStatus,
+                            onDisplayModeChange = onDisplayModeChange,
+                            onRunSelfCheck = onRunSelfCheck,
+                        )
+                    }
+                    VScreenBackendMode.EXTERNAL_AGENT_VSCREEN -> {
+                        VScreenConnectionCard(
+                            config = config,
+                            status = status,
+                            uiState = uiState,
+                            endpointField = endpointField,
+                            tokenField = tokenField,
+                            onAutoProbeChange = onAutoProbeChange,
+                            onSaveAndProbe = onSaveAndProbe,
+                            onRefreshStatus = onRefreshStatus,
+                        )
+                    }
+                }
 
                 SecurityControlCard(
                     config = config,
@@ -197,12 +237,14 @@ internal fun PhoneControlView(
                     onKillSwitch = onKillSwitch,
                 )
 
-                EventTargetSetupCard(
-                    configured = config.eventTargetConfigured,
-                    copied = copiedPackage,
-                    onCopyPackage = onCopyPackage,
-                    onConfiguredChange = onEventTargetConfiguredChange,
-                )
+                if (config.backendMode == VScreenBackendMode.EXTERNAL_AGENT_VSCREEN) {
+                    EventTargetSetupCard(
+                        configured = config.eventTargetConfigured,
+                        copied = copiedPackage,
+                        onCopyPackage = onCopyPackage,
+                        onConfiguredChange = onEventTargetConfiguredChange,
+                    )
+                }
 
                 RecentActivityCards(
                     recentRuns = recentRuns,

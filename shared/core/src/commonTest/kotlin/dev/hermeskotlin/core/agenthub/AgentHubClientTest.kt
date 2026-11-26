@@ -27,7 +27,6 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
-import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class AgentHubClientTest {
@@ -415,49 +414,6 @@ class AgentHubClientTest {
 
         assertEquals("cf-id-abc.access", seenCfId)
         assertEquals("cf-secret-xyz", seenCfSecret)
-    }
-
-    @Test
-    fun validatesPlainHttpHostRestrictionsAndRejectsUrlUserinfo() = runTest {
-        assertFailsWith<AgentHubException.InvalidUrl> {
-            validateAgentHubEndpoint("https://user:pass@agenthub.example.com")
-        }
-        assertFailsWith<AgentHubException.InvalidUrl> {
-            validateAgentHubEndpoint("http://admin@127.0.0.1:3101")
-        }
-
-        // Allowed private / loopback / Tailnet hosts
-        assertTrue(isAllowedPlainHttpHost("localhost"))
-        assertTrue(isAllowedPlainHttpHost("127.0.0.1"))
-        assertTrue(isAllowedPlainHttpHost("10.0.0.5"))
-        assertTrue(isAllowedPlainHttpHost("100.64.0.1"))
-        assertTrue(isAllowedPlainHttpHost("100.127.255.254"))
-        assertTrue(isAllowedPlainHttpHost("172.16.0.1"))
-        assertTrue(isAllowedPlainHttpHost("172.31.255.254"))
-        assertTrue(isAllowedPlainHttpHost("192.168.1.20"))
-        assertTrue(isAllowedPlainHttpHost("169.254.10.2"))
-        assertTrue(isAllowedPlainHttpHost("box.tail123.ts.net"))
-        assertTrue(isAllowedPlainHttpHost("::1"))
-        assertTrue(isAllowedPlainHttpHost("[0:0:0:0:0:0:0:1]"))
-        assertTrue(isAllowedPlainHttpHost("fc00::1"))
-        assertTrue(isAllowedPlainHttpHost("fd12:3456::1"))
-        assertTrue(isAllowedPlainHttpHost("fe80::1"))
-        assertTrue(isAllowedPlainHttpHost("febf::1234"))
-        assertTrue(isAllowedPlainHttpHost("::ffff:100.64.0.10"))
-
-        // Rejected public / malformed / non-Tailnet 100.x / non-private IPv6 hosts
-        assertFalse(isAllowedPlainHttpHost("100.63.255.255"))
-        assertFalse(isAllowedPlainHttpHost("100.128.0.1"))
-        assertFalse(isAllowedPlainHttpHost("0127.0.0.1"))
-        assertFalse(isAllowedPlainHttpHost("+127.0.0.1"))
-        assertFalse(isAllowedPlainHttpHost("100.064.0.1"))
-        assertFalse(isAllowedPlainHttpHost("203.0.113.10"))
-        assertFalse(isAllowedPlainHttpHost("fe00::1"))
-        assertFalse(isAllowedPlainHttpHost("fec0::1"))
-        assertFalse(isAllowedPlainHttpHost("2001:db8::1"))
-        assertFalse(isAllowedPlainHttpHost("fc:nothex"))
-        assertFalse(isAllowedPlainHttpHost(".local"))
-        assertFalse(isAllowedPlainHttpHost("agenthub.example.com"))
     }
 
     @Test

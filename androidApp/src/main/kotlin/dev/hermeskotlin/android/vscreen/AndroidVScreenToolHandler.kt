@@ -19,7 +19,8 @@ import kotlinx.serialization.json.put
  * Handles cloud `phone_vscreen_run` tool calls bridged through [dev.hermeskotlin.core.phone.PhoneToolsBridge].
  *
  * Security & wire contract:
- * 1. Fail-closed: refuses execution with [PhoneToolException] whenever `controller.config.value.armed` is false.
+ * 1. Fail-closed: when `controller.config.value.armed` is false, returns a structured recoverable
+ *    `PHONE_SCREEN_NOT_ARMED` JSON payload (never throwing [PhoneToolException] / fatal `BRIDGE_ERROR`).
  * 2. Executes through [VScreenController.runControlled] so the emergency kill-switch (`disarmAndStop`)
  *    immediately cancels in-flight cloud calls.
  * 3. Returns the exact JSON payload expected by `cloud/hermes-phone-twin/phone_twin/vscreen_tools.py`
@@ -32,14 +33,13 @@ class AndroidVScreenToolHandler(
 ) {
     /**
      * Executes a bridged `phone_vscreen_run` invocation with [args] (`args`, `session`, `request_id`, `lang`).
-     * Throws [PhoneToolException] on fail-closed disarmament, invalid arguments, or non-recoverable transport errors.
+     * Returns structured recoverable `PHONE_SCREEN_NOT_ARMED` JSON when disarmed; throws [PhoneToolException]
+     * only on malformed arguments or non-recoverable transport errors.
      */
     suspend fun execute(args: JsonObject, session: String): JsonElement {
         val loaded = controller.awaitConfigLoaded()
         if (!loaded.armed) {
-            throw PhoneToolException(
-                "Virtual display control is disarmed on the phone. Ask the user to enable biometric arming in Phone Control first.",
-            )
+            return buildNotArmedJson()
         }
 
         val argv = parseArgv(args)
@@ -62,6 +62,9 @@ class AndroidVScreenToolHandler(
         )
 
         if (result.transportError) {
+            if (result.code == VScreenController.CODE_DISARMED) {
+                return buildNotArmedJson()
+            }
             if (result.code in CLOUD_FATAL_CODES) {
                 return buildJsonObject {
                     put("ok", false)
@@ -70,11 +73,22 @@ class AndroidVScreenToolHandler(
                     put("error", result.rawOutput.ifBlank { result.code })
                 }
             }
-            val detail = result.rawOutput.ifBlank { "Agent-VScreen command failed (${result.code})." }
+            val detail = result.rawOutput.ifBlank { "Screen control command failed (${result.code})." }
             throw PhoneToolException(detail)
         }
 
         return formatBridgeResult(result)
+    }
+
+    internal fun buildNotArmedJson(): JsonObject = buildJsonObject {
+        put("ok", false)
+        put("recoverable", true)
+        put("code", CODE_PHONE_SCREEN_NOT_ARMED)
+        put(
+            "message",
+            "Phone screen control is not armed. Open Hermes Twin -> Phone Control and unlock with biometrics first.",
+        )
+        put("next", "ask_user")
     }
 
     private fun parseArgv(args: JsonObject): List<String> {
@@ -179,10 +193,11 @@ class AndroidVScreenToolHandler(
     }
 
     companion object {
+        internal const val CODE_PHONE_SCREEN_NOT_ARMED = "PHONE_SCREEN_NOT_ARMED"
         private const val MAX_ARGS = 64
         private const val MAX_ARG_CHARS = 2_500
         internal const val MAX_BRIDGE_JSON_CHARS = 1_900_000
-        private val NO_SCREENSHOT_COMMANDS = setOf("status", "apps", "events", "keep", "stop", "release", "done", "sound")
+        private val NO_SCREENSHOT_COMMANDS = setOf("status", "apps", "events", "keep", "stop", "release", "done", "sound", "ask")
 
         /** Synced with all 15 fatal codes in [VScreenCodes.FATAL_CODES]. */
         internal val CLOUD_FATAL_CODES: Set<String> = VScreenCodes.FATAL_CODES
@@ -199,6 +214,8 @@ class AndroidVScreenToolHandler(
             "events",
             "keeps",
             "handoff",
+            "message",
+            "fallback_reason",
         )
     }
 }

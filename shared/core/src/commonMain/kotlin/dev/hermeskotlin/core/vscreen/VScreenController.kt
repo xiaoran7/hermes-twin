@@ -23,8 +23,9 @@ import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.concurrent.atomics.incrementAndFetch
 
 /**
- * Coordinates [VScreenClient], [VScreenConfigStore], hardware [PhoneControlGuard] biometric arming,
- * emergency kill-switch (`disarmAndStop`), bounded recent run/wake timelines, and optional cloud wake relay.
+ * Coordinates built-in [NativeShizukuBridge] and optional external [VScreenClient], [VScreenConfigStore],
+ * hardware [PhoneControlGuard] biometric arming, emergency kill-switch (`disarmAndStop`), bounded recent
+ * run/wake timelines, and optional cloud wake relay.
  */
 @OptIn(ExperimentalAtomicApi::class)
 class VScreenController(
@@ -34,6 +35,7 @@ class VScreenController(
     private val scope: CoroutineScope,
     private val onWakeEvent: (suspend (VScreenWakeEvent) -> Boolean)? = null,
     private val now: () -> Long = ::getTimeMillis,
+    private val nativeShizuku: NativeShizukuBridge = NoOpNativeShizukuBridge,
 ) {
     /** Result of recording one wake event locally prior to asynchronous cloud relay. */
     data class LocalWakeRecord(
@@ -42,6 +44,7 @@ class VScreenController(
     )
 
     val config: StateFlow<VScreenConfig> = configStore.config
+    val nativeShizukuState: StateFlow<NativeShizukuState> = nativeShizuku.state
 
     private val _status = MutableStateFlow(VScreenStatus())
     val status: StateFlow<VScreenStatus> = _status.asStateFlow()
@@ -93,11 +96,33 @@ class VScreenController(
     suspend fun setEventTargetConfigured(configured: Boolean): VScreenConfig =
         configStore.update { it.copy(eventTargetConfigured = configured) }
 
-    /** Probes Agent-VScreen / Shizuku readiness and updates [status]. */
+    /** Switches between built-in Shizuku SDK and external Agent-VScreen backend. */
+    suspend fun setBackendMode(mode: VScreenBackendMode): VScreenConfig =
+        configStore.update { it.copy(backendMode = mode) }
+
+    /** Switches between VirtualDisplay (preferred) and Main Screen direct operation in native Shizuku mode. */
+    suspend fun setDisplayMode(mode: ShizukuDisplayMode): VScreenConfig =
+        configStore.update { it.copy(displayMode = mode) }
+
+    /** Refreshes live Shizuku binder/permission state synchronously. */
+    fun refreshShizukuState() = nativeShizuku.refreshState()
+
+    /** Triggers the system Shizuku authorization dialog when binder is alive. */
+    fun requestShizukuPermission(): Boolean = nativeShizuku.requestPermission()
+
+    /** Probes active backend (built-in Shizuku or external Agent-VScreen) readiness and updates [status]. */
     suspend fun refreshStatus(session: String? = null): VScreenStatus {
         val loadedConfig = configStore.load()
-        val effectiveSession = session?.takeIf { it.isNotBlank() } ?: loadedConfig.defaultSession
-        val next = client.status(loadedConfig, session = effectiveSession)
+        val next = when (loadedConfig.backendMode) {
+            VScreenBackendMode.NATIVE_SHIZUKU -> {
+                nativeShizuku.refreshState()
+                nativeShizuku.probeStatus()
+            }
+            VScreenBackendMode.EXTERNAL_AGENT_VSCREEN -> {
+                val effectiveSession = session?.takeIf { it.isNotBlank() } ?: loadedConfig.defaultSession
+                client.status(loadedConfig, session = effectiveSession)
+            }
+        }
         _status.value = next
         return next
     }
@@ -179,7 +204,16 @@ class VScreenController(
 
             val effectiveSession = session?.takeIf { it.isNotBlank() } ?: updatedConfig.defaultSession
             val startedAt = now()
-            val result = client.stop(updatedConfig, session = effectiveSession)
+            runCatching { nativeShizuku.releaseVirtualDisplay() }
+            val result = when (updatedConfig.backendMode) {
+                VScreenBackendMode.NATIVE_SHIZUKU -> VScreenRunResult(
+                    ok = true,
+                    code = "OK",
+                    rawOutput = "Disarmed and released native Shizuku virtual display.",
+                    session = effectiveSession,
+                )
+                VScreenBackendMode.EXTERNAL_AGENT_VSCREEN -> client.stop(updatedConfig, session = effectiveSession)
+            }
             appendRunRecord(
                 args = listOf("stop"),
                 session = effectiveSession,
@@ -221,14 +255,22 @@ class VScreenController(
         val result = try {
             coroutineScope {
                 val deferred = async(start = CoroutineStart.LAZY) {
-                    client.run(
-                        config = currentConfig,
-                        args = args,
-                        session = effectiveSession,
-                        requestId = requestId,
-                        lang = lang,
-                        fetchScreenshot = fetchScreenshot,
-                    )
+                    when (currentConfig.backendMode) {
+                        VScreenBackendMode.NATIVE_SHIZUKU -> nativeShizuku.run(
+                            args = args,
+                            session = effectiveSession,
+                            displayMode = currentConfig.displayMode,
+                            fetchScreenshot = fetchScreenshot,
+                        )
+                        VScreenBackendMode.EXTERNAL_AGENT_VSCREEN -> client.run(
+                            config = currentConfig,
+                            args = args,
+                            session = effectiveSession,
+                            requestId = requestId,
+                            lang = lang,
+                            fetchScreenshot = fetchScreenshot,
+                        )
+                    }
                 }
                 val registered = jobsLock.withLock {
                     if (requireArmed && !configStore.config.value.armed) {

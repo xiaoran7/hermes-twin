@@ -24,9 +24,9 @@ from urllib.parse import urljoin, urlparse
 import httpx
 
 from .hermes_compat import (
-    clamp_text,
     on_messaging_platform,
     read_ctx_config,
+    trusted_tool_surface,
     turn_connection,
     wrap_no_cache_check,
 )
@@ -34,14 +34,17 @@ from .phone_bridge import Phones
 from .phone_schemas import VSCREEN_BRIDGE_TOOL
 from .store import parse_origin_parts
 from .vscreen_format import (
+    BENIGN_DISARMED_ACTIONS,
     FATAL_VSCREEN_CODES,
     MAX_PASSTHROUGH_CHARS,
     MAX_SCREENSHOT_BYTES,
     MAX_SHOT_SESSIONS,
     RECOVERABLE_UI_CODES,
     _SESSION_RE,
+    _already_disarmed_response,
     _attach_relayed_events,
     _bounded_passthrough,
+    _clamp_redacted,
     _clean_session,
     _compact_notes,
     _compact_screen,
@@ -49,6 +52,8 @@ from .vscreen_format import (
     _detect_mime,
     _extract_image_url,
     _extract_inline_image,
+    _is_not_armed_error,
+    _not_armed_response,
     _redact_secret,
     _transport_error,
     build_act_argv,
@@ -119,6 +124,24 @@ class VScreenRunner:
         self._shot_lock = threading.Lock()
         self._last_shot_hash: OrderedDict[str, str] = OrderedDict()
 
+    def _route_bridge_phone(self, sid: Optional[str] = None) -> Tuple[Optional[str], Optional[str]]:
+        if self.phones is None:
+            return None, None
+        effective_sid = turn_connection() if sid is None else sid
+        return self.phones.route(VSCREEN_BRIDGE_TOOL, sid=effective_sid)
+
+    def is_armed_for(self, sid: Optional[str] = None) -> bool:
+        """True when direct HTTP is configured or the routed phone for ``sid`` offers Shizuku bridge."""
+        if self.config.direct_configured:
+            return True
+        device_id, _refusal = self._route_bridge_phone(sid=sid)
+        return device_id is not None
+
+    @property
+    def is_armed(self) -> bool:
+        """True when either direct Agent-VScreen HTTP or the routed paired phone Shizuku bridge is ready."""
+        return self.is_armed_for()
+
     def _new_client(self) -> httpx.Client:
         if self._http_client_factory is not None:
             return self._http_client_factory()
@@ -187,10 +210,25 @@ class VScreenRunner:
         """Execute one VScreen argv list via direct HTTP or phone bridge and format result."""
         sess = _clean_session(session, self.config.default_session)
         req_id = str(request_id or "").strip()[:64] or uuid.uuid4().hex
+        verb = argv[0].strip().lower() if argv else ""
         if self.config.direct_configured:
             return self._run_direct(argv, session=sess, request_id=req_id, lang=lang, force_image=force_image)
-        if self.phones is not None and self.phones.offered(VSCREEN_BRIDGE_TOOL):
-            return self._run_bridge(argv, session=sess, request_id=req_id, lang=lang, force_image=force_image, session_id=session_id)
+        if self.phones is not None:
+            sid = turn_connection()
+            device_id, _refusal = self._route_bridge_phone(sid=sid)
+            if device_id is None:
+                if verb in BENIGN_DISARMED_ACTIONS:
+                    return _already_disarmed_response(sess)
+                return _not_armed_response(sess)
+            return self._run_bridge(
+                argv,
+                session=sess,
+                request_id=req_id,
+                lang=lang,
+                force_image=force_image,
+                session_id=session_id,
+                sid=sid,
+            )
         return _transport_error(
             "VSCREEN_UNCONFIGURED",
             "Agent-VScreen is not configured: set vscreen_url (HERMES_TWIN_VSCREEN_URL) or enable "
@@ -216,9 +254,10 @@ class VScreenRunner:
                 if resp.status_code in (401, 403):
                     return _transport_error("AUTH_FAILED", f"Agent-VScreen rejected credentials (HTTP {resp.status_code}).", session=session, token=tok)
                 if resp.status_code >= 400:
+                    preview = _redact_secret(resp.text, tok)[:300]
                     return _transport_error(
                         f"HTTP_{resp.status_code}",
-                        f"Agent-VScreen returned HTTP {resp.status_code}: {resp.text[:300]}",
+                        f"Agent-VScreen returned HTTP {resp.status_code}: {preview}",
                         session=session,
                         token=tok,
                     )
@@ -249,18 +288,29 @@ class VScreenRunner:
         lang: str,
         force_image: bool,
         session_id: str,
+        sid: Optional[str] = None,
     ) -> str | dict:
         assert self.phones is not None
+        verb = argv[0].strip().lower() if argv else ""
+        effective_sid = turn_connection() if sid is None else sid
         ok, raw, err = self.phones.call_raw(
             VSCREEN_BRIDGE_TOOL,
             {"args": argv, "session": session, "request_id": request_id, "lang": lang or self.config.lang},
             session_id=session_id,
-            sid=turn_connection(),
+            sid=effective_sid,
         )
         if not ok:
+            if _is_not_armed_error(err):
+                if verb in BENIGN_DISARMED_ACTIONS:
+                    return _already_disarmed_response(session)
+                return _not_armed_response(session)
             return _transport_error("BRIDGE_ERROR", err or "Phone shell VScreen bridge failed.", session=session, token=self.config.token)
         if not isinstance(raw, dict):
             return _transport_error("BAD_RESPONSE", "Phone shell returned invalid VScreen payload.", session=session, token=self.config.token)
+        if not raw.get("ok") and str(raw.get("code") or "").strip().upper() in ("PHONE_SCREEN_NOT_ARMED", "DISARMED"):
+            if verb in BENIGN_DISARMED_ACTIONS:
+                return _already_disarmed_response(session)
+            return _not_armed_response(session)
         shot = _extract_inline_image(raw)
         return self._format_result(raw, session=session, shot=shot, force_image=force_image, transport="phone_bridge")
 
@@ -321,12 +371,12 @@ class VScreenRunner:
         for list_key in ("done", "meanwhile"):
             vals = raw.get(list_key)
             if isinstance(vals, list) and vals:
-                summary[list_key] = [_redact_secret(clamp_text(v, 200, redact=False), tok)[:200] for v in vals[:10]]
+                summary[list_key] = [_clamp_redacted(v, 200, tok) for v in vals[:10]]
         for passthrough in ("ready", "remote", "host", "apps", "events", "keeps", "handoff"):
             if passthrough in raw and raw[passthrough] is not None:
                 summary[passthrough] = _bounded_passthrough(raw[passthrough], token=tok)
         if not steps and not screen and not notes and isinstance(raw.get("text"), str) and raw["text"].strip():
-            summary["summary"] = _redact_secret(clamp_text(raw["text"], 1600, redact=False), tok)[:1600]
+            summary["summary"] = _clamp_redacted(raw["text"], 1600, tok)
 
         attach_url: Optional[str] = None
         if shot is not None:
@@ -374,8 +424,9 @@ def _schema(name: str, description: str, properties: dict, required: Optional[Li
 VSCREEN_SCHEMAS = {
     "phone_screen_launch": _schema(
         "phone_screen_launch",
-        "Launch an app on the phone's Shizuku virtual display (Agent-VScreen) and return the current "
-        "screen elements and screenshot without disturbing the user's main screen.",
+        "Launch an app on the user's paired Android phone via built-in Shizuku screen control "
+        "(virtual background display or main screen) or Agent-VScreen, returning the current UI "
+        "elements and screenshot directly without requiring scrcpy/ADB.",
         {
             "app": {"type": "string", "minLength": 1, "maxLength": 160, "description": "App name or Android package name."},
             "title": {"type": "string", "maxLength": 40, "description": "Optional short status title for the floating window."},
@@ -388,16 +439,28 @@ VSCREEN_SCHEMAS = {
     ),
     "phone_screen_act": _schema(
         "phone_screen_act",
-        "Run UI steps or control actions on the phone's Shizuku virtual display. Recoverable UI outcomes "
-        "(NOT_FOUND, AMBIGUOUS, STALE_ELEMENT, STEP_MISSED, NO_CHANGE, BUSY, APP_WITH_USER, etc.) return "
-        "ok=false, recoverable=true with the latest screenshot attached so you can inspect and adapt.",
+        "Operate the user's paired Android phone directly via built-in Shizuku screen control "
+        "(virtual background display or main screen) or Agent-VScreen. For action='act', pass "
+        "newline- or ';'-separated steps using: tap x y, tap \"label\", tap #id, "
+        "swipe x1 y1 x2 y2, scroll down|up|left|right, type \"text\", key back|home|enter, wait 500. "
+        "Recoverable UI outcomes (NOT_FOUND, AMBIGUOUS, STALE_ELEMENT, STEP_MISSED, NO_CHANGE, "
+        "BUSY, APP_WITH_USER, PHONE_SCREEN_NOT_ARMED, etc.) return ok=false, recoverable=true with "
+        "the latest screenshot or next-step guidance so you can adapt.",
         {
             "action": {
                 "type": "string",
                 "enum": ["act", "handoff_out", "handoff_in", "done", "release", "stop", "ask", "keep_off", "sound"],
                 "description": "Defaults to 'act'. Use handoff_out/handoff_in/done/release/stop/ask for lifecycle.",
             },
-            "steps": {"type": "string", "maxLength": 2000, "description": "Agent-VScreen act DSL steps (for action=act)."},
+            "steps": {
+                "type": "string",
+                "maxLength": 2000,
+                "description": (
+                    "UI action steps for action='act'. Supported verbs: "
+                    'tap x y, tap "label", tap #id, swipe x1 y1 x2 y2, '
+                    'scroll down|up|left|right, type "text", key back|home|enter, wait 500.'
+                ),
+            },
             "stop_condition": {"type": "string", "maxLength": 300, "description": "Optional --stop condition."},
             "keep": {"type": "string", "enum": ["none", "notify", "wake"], "description": "Background watch mode."},
             "keep_for": {"type": "string", "maxLength": 32, "description": "Duration for --keep, e.g. '2h'."},
@@ -412,8 +475,10 @@ VSCREEN_SCHEMAS = {
     ),
     "phone_screen_observe": _schema(
         "phone_screen_observe",
-        "Inspect the phone's Shizuku virtual display: capture a fresh screenshot (look), zoom a region, "
-        "check status/installed apps/active keeps, or read pending --keep wake events.",
+        "Inspect the user's paired Android phone via built-in Shizuku screen control (virtual "
+        "background display or main screen) or Agent-VScreen: capture a fresh screenshot and UI "
+        "hierarchy (look), zoom a region, check status/installed apps/active keeps, or read pending "
+        "--keep wake events.",
         {
             "action": {
                 "type": "string",
@@ -434,29 +499,25 @@ VSCREEN_SCHEMAS = {
 
 
 def register_vscreen_tools(ctx, runner: VScreenRunner) -> None:
-    """Register the 3 slim Shizuku VirtualDisplay tools with dynamic uncached checks."""
+    """Register the 3 slim Shizuku screen control tools (discoverable on explicit trusted surfaces only)."""
+
+    def _is_trusted() -> bool:
+        return trusted_tool_surface() and not on_messaging_platform()
 
     def _guard_surface(session: str) -> Optional[str]:
-        if on_messaging_platform():
+        if not _is_trusted():
             return _transport_error(
                 "SURFACE_REFUSED",
-                "Virtual display tools are unavailable on untrusted messaging platforms.",
+                "Virtual display tools are unavailable on untrusted surfaces.",
                 session=session,
             )
         return None
 
     def _can_run() -> bool:
-        return not on_messaging_platform() and (
-            runner.config.direct_configured
-            or bool(runner.phones and runner.phones.offered(VSCREEN_BRIDGE_TOOL))
-        )
+        return _is_trusted()
 
     def _can_observe() -> bool:
-        return _can_run() or (
-            not on_messaging_platform()
-            and runner.wake_store is not None
-            and runner.wake_store.count() > 0
-        )
+        return _is_trusted()
 
     run_check = wrap_no_cache_check(_can_run)
     observe_check = wrap_no_cache_check(_can_observe)
@@ -468,6 +529,8 @@ def register_vscreen_tools(ctx, runner: VScreenRunner) -> None:
         app = str(args.get("app") or "").strip()
         if not app:
             return _transport_error("INVALID_ARGS", "app is required.", session=sess)
+        if not runner.is_armed:
+            return _not_armed_response(sess)
         argv = ["launch", app]
         if args.get("asked") is True:
             argv.append("--asked")
@@ -490,6 +553,10 @@ def register_vscreen_tools(ctx, runner: VScreenRunner) -> None:
         argv, err = build_act_argv(args if isinstance(args, dict) else {})
         if err or argv is None:
             return _transport_error("INVALID_ARGS", err or "invalid arguments", session=sess)
+        if not runner.is_armed:
+            if argv[0] in BENIGN_DISARMED_ACTIONS:
+                return _already_disarmed_response(sess)
+            return _not_armed_response(sess)
         return runner.run_command(
             argv,
             session=sess,
@@ -511,7 +578,7 @@ def register_vscreen_tools(ctx, runner: VScreenRunner) -> None:
                 if runner.wake_store is not None
                 else []
             )
-            if not runner.config.direct_configured and not (runner.phones and runner.phones.offered(VSCREEN_BRIDGE_TOOL)):
+            if not runner.is_armed:
                 out = json.dumps(
                     {"ok": True, "recoverable": False, "code": "OK", "session": sess, "relayed_events": relayed, "events": []},
                     ensure_ascii=False,
@@ -533,6 +600,8 @@ def register_vscreen_tools(ctx, runner: VScreenRunner) -> None:
             return assembled
 
         if action == "look":
+            if not runner.is_armed:
+                return _not_armed_response(sess)
             argv = ["look"]
             region = str(args.get("region") or "").strip()
             if region:
@@ -546,6 +615,8 @@ def register_vscreen_tools(ctx, runner: VScreenRunner) -> None:
             return runner.run_command(argv, session=sess, lang=str(args.get("lang") or ""), force_image=True, session_id=session_id)
 
         if action in ("status", "apps", "keep"):
+            if not runner.is_armed:
+                return _not_armed_response(sess)
             return runner.run_command([action], session=sess, lang=str(args.get("lang") or ""), session_id=session_id)
 
         return _transport_error("INVALID_ARGS", f"unsupported observe action: {action}", session=sess)

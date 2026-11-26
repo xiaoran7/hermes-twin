@@ -53,10 +53,12 @@ config_schema:
     description: Optional self-hosted ntfy origin (overridden by HERMES_TWIN_NTFY_URL when set).
   ntfy_auth_token:
     type: secret
+    env: HERMES_TWIN_NTFY_TOKEN
     label: ntfy Bearer token
     description: Optional Bearer token for private self-hosted ntfy instances (or HERMES_TWIN_NTFY_TOKEN).
   ntfy_basic_auth:
     type: secret
+    env: HERMES_TWIN_NTFY_BASIC_AUTH
     label: ntfy Basic credentials
     description: Optional user:password for Basic auth on private ntfy instances (or HERMES_TWIN_NTFY_BASIC_AUTH).
   vscreen_url:
@@ -66,6 +68,7 @@ config_schema:
     description: Optional Tailscale Agent-VScreen origin, e.g. http://100.x.x.x:18765 (or HERMES_TWIN_VSCREEN_URL).
   vscreen_token:
     type: secret
+    env: HERMES_TWIN_VSCREEN_TOKEN
     label: Agent-VScreen Bearer token
     description: Bearer token for direct Agent-VScreen /v2/run requests (or HERMES_TWIN_VSCREEN_TOKEN).
   vscreen_session:
@@ -80,8 +83,24 @@ config_schema:
     description: Base URL for the AgentHub Gateway API (or AGENTHUB_API_URL).
   agenthub_api_token:
     type: secret
+    env: AGENTHUB_API_TOKEN
     label: AgentHub Bearer token
-    description: Bearer token for AgentHub Gateway API requests (or AGENTHUB_API_TOKEN). Fail-closed when unset.
+    description: Optional Bearer token for AgentHub Gateway API requests (or AGENTHUB_API_TOKEN). Fail-closed when no auth credential is set.
+  agenthub_email:
+    type: str
+    default: ""
+    label: AgentHub account email
+    description: Optional account email for AgentHub /v1/auth/login Cookie session auth (or AGENTHUB_EMAIL).
+  agenthub_password:
+    type: secret
+    env: AGENTHUB_PASSWORD
+    label: AgentHub account password
+    description: Optional account password for AgentHub /v1/auth/login Cookie session auth (or AGENTHUB_PASSWORD).
+  agenthub_session_cookie:
+    type: secret
+    env: AGENTHUB_SESSION_COOKIE
+    label: AgentHub session cookie
+    description: Optional pre-authenticated agent_pulse_session cookie value or name=value pair (or AGENTHUB_SESSION_COOKIE).
   agenthub_cf_client_id:
     type: str
     default: ""
@@ -89,5 +108,6 @@ config_schema:
     description: Optional CF-Access-Client-Id header sent only over HTTPS (or AGENTHUB_CF_CLIENT_ID).
   agenthub_cf_client_secret:
     type: secret
+    env: AGENTHUB_CF_CLIENT_SECRET
     label: AgentHub Cloudflare Access Client Secret
     description: Optional CF-Access-Client-Secret header sent only over HTTPS (or AGENTHUB_CF_CLIENT_SECRET).

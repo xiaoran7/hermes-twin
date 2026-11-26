@@ -12,6 +12,7 @@ import hashlib
 import hmac
 import json
 import logging
+import os
 import re
 import threading
 import time
@@ -19,7 +20,14 @@ import uuid
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
-from .hermes_compat import messaging_platform, on_messaging_platform, turn_connection, wrap_no_cache_check
+from .hermes_compat import (
+    hermes_root,
+    on_messaging_platform,
+    redact_text,
+    trusted_tool_surface,
+    turn_connection,
+    wrap_no_cache_check,
+)
 from .phone_schemas import (
     BRIDGE_TOOL_TIMEOUTS,
     CALL_TOOL,
@@ -29,6 +37,7 @@ from .phone_schemas import (
     SHOW_UI_TOOL,
     TOOLS,
     TOOLSET,
+    VSCREEN_BRIDGE_TOOL,
     call_args,
     call_result,
     known_phone_capabilities,
@@ -62,6 +71,73 @@ def _unlink(path: Path) -> None:
 
 def _error(text: str) -> str:
     return json.dumps({"error": text}, ensure_ascii=False)
+
+
+_CONFIG_TOUCH_LOCK = threading.Lock()
+
+
+def _active_config_path() -> Path:
+    """Resolve the active profile's ``config.yaml`` via published Hermes APIs."""
+    try:
+        from hermes_cli.config import get_config_path
+        return Path(get_config_path())
+    except ImportError:
+        pass
+    try:
+        from hermes_constants import get_config_path
+        return Path(get_config_path())
+    except ImportError:
+        return hermes_root() / "config.yaml"
+
+
+def _invalidate_tool_check_cache() -> None:
+    """Best-effort in-process ``check_fn`` cache invalidation via published ``tools.registry``."""
+    try:
+        from tools.registry import invalidate_check_fn_cache
+        invalidate_check_fn_cache()
+    except ImportError:
+        pass
+    except Exception as exc:
+        log.debug("phone-twin: invalidate_check_fn_cache failed: %s", type(exc).__name__)
+
+
+def _touch_hermes_config() -> None:
+    """Best-effort monotonic mtime bump on active profile's ``config.yaml`` + registry cache bust."""
+    _invalidate_tool_check_cache()
+    try:
+        cfg_path = _active_config_path()
+        if cfg_path.is_symlink():
+            return
+        with _CONFIG_TOUCH_LOCK:
+            if cfg_path.is_symlink() or not cfg_path.is_file():
+                return
+            st = cfg_path.stat()
+            new_ns = max(time.time_ns(), st.st_mtime_ns + 1_000_000_000)
+            os.utime(cfg_path, ns=(st.st_atime_ns, new_ns))
+    except OSError as exc:
+        log.debug("phone-twin: could not touch config.yaml: %s", type(exc).__name__)
+
+
+CAPABILITIES_HINT_ID = "phone_twin_capabilities"
+_URL_RE = re.compile(r"https?://\S+", re.IGNORECASE)
+_REDACTED_TAG_RE = re.compile(r"\[REDACTED(?:_[A-Z_]+)?\]")
+_SAFE_LABEL_DISALLOWED_RE = re.compile(r"[^A-Za-z0-9\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\s\-_().]")
+_SAFE_LABEL_HAS_ALNUM_RE = re.compile(r"[A-Za-z0-9\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
+MAX_SAFE_PHONE_LABEL = 40
+
+
+def _safe_phone_label(raw: str) -> str:
+    """Strict allowlist sanitizer for phone names interpolated into system prompts."""
+    cleaned = _URL_RE.sub(" ", str(raw or ""))
+    cleaned = redact_text(cleaned)
+    cleaned = _REDACTED_TAG_RE.sub(" ", cleaned)
+    cleaned = _SAFE_LABEL_DISALLOWED_RE.sub("", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    if len(cleaned) > MAX_SAFE_PHONE_LABEL:
+        cleaned = cleaned[:MAX_SAFE_PHONE_LABEL].strip()
+    if not cleaned or not _SAFE_LABEL_HAS_ALNUM_RE.search(cleaned):
+        return "Phone"
+    return cleaned
 
 
 class Phones:
@@ -103,6 +179,16 @@ class Phones:
         push_id = self._phones().get(device_id, {}).get("push")
         return push_id if isinstance(push_id, str) and push_id else None
 
+    @staticmethod
+    def _offered_tools_from(phones: Dict[str, dict], now: float) -> frozenset[str]:
+        return frozenset(
+            t
+            for v in phones.values()
+            if now - int(v.get("seen", 0)) < STALE_SECONDS
+            for t in (v.get("tools") or [])
+            if isinstance(t, str)
+        )
+
     def report(
         self,
         device_id: str,
@@ -121,8 +207,11 @@ class Phones:
         known_caps = known_phone_capabilities()
         kept = sorted({t for t in tools if isinstance(t, str) and t in known_caps})
         clean = "".join(ch for ch in str(name or "") if ch.isprintable())[:MAX_NAME].strip() or "Phone"
+        now = self.clock()
+        tools_changed = False
         with self.store._lock():
             phones = self._phones()
+            before_tools = self._offered_tools_from(phones, now)
             if device_id not in phones and len(phones) >= MAX_DEVICES:
                 raise ValueError("too many phones registered")
             known_key = phones.get(device_id, {}).get("key")
@@ -131,7 +220,7 @@ class Phones:
             entry: dict = {
                 "name": clean,
                 "tools": kept,
-                "seen": int(self.clock()),
+                "seen": int(now),
                 "key": self._hash(key),
                 "push": push_id,
             }
@@ -140,6 +229,10 @@ class Phones:
                 entry["rank"] = rank
             phones[device_id] = entry
             write_private(self.root / "phones.json", phones)
+            after_tools = self._offered_tools_from(phones, now)
+            tools_changed = after_tools != before_tools
+        if tools_changed:
+            _touch_hermes_config()
         for request in self.pending(device_id):
             if request["tool"] not in kept:
                 self.answer(device_id, request["id"], None, "The user turned this tool off on the phone.")
@@ -215,19 +308,42 @@ class Phones:
         return True
 
     def remove(self, device_id: str) -> bool:
+        now = self.clock()
+        tools_changed = False
         with self.store._lock():
             phones = self._phones()
             if device_id not in phones:
                 return False
+            before_tools = self._offered_tools_from(phones, now)
             del phones[device_id]
             write_private(self.root / "phones.json", phones)
+            after_tools = self._offered_tools_from(phones, now)
+            tools_changed = after_tools != before_tools
             here = self._here()
             sids = {k: v for k, v in here["sids"].items() if isinstance(v, dict) and v.get("device") != device_id}
             used = {k: v for k, v in here["used"].items() if k != device_id}
             write_private(self.root / "here.json", {"sids": sids, "used": used})
+        if tools_changed:
+            _touch_hermes_config()
         for request in self.pending(device_id):
             self.answer(device_id, request["id"], None, "The user removed that phone.")
         return True
+
+    def active_summary(self) -> Tuple[List[str], List[str]]:
+        """Return ``(phone_names, offered_tools)`` for active phones without leaking device IDs or keys."""
+        now = self.clock()
+        phones = {k: v for k, v in self._phones().items() if now - int(v.get("seen", 0)) < STALE_SECONDS}
+        used = self._here()["used"]
+        names: List[str] = []
+        offered_set: set[str] = set()
+        for dev_id in self._ordered(phones, used):
+            label = _safe_phone_label(str(phones[dev_id].get("name") or "Phone"))
+            if label not in names:
+                names.append(label)
+            for tool in phones[dev_id].get("tools") or []:
+                if isinstance(tool, str):
+                    offered_set.add(tool)
+        return names[:3], sorted(offered_set)
 
     def route(self, tool: str, sid: str = "") -> Tuple[Optional[str], Optional[str]]:
         """Return ``(device_id, refusal)`` for calling ``tool`` from chat connection ``sid``."""
@@ -407,7 +523,7 @@ class Phones:
 def screen_hint(phones: Phones, info=None) -> str:
     if not phones.offered(SHOW_UI_TOOL):
         return ""
-    if messaging_platform((info or {}).get("platform", "")) or on_messaging_platform():
+    if not trusted_tool_surface((info or {}).get("platform", "")) or on_messaging_platform():
         return ""
     return SCREEN_HINT
 
@@ -422,7 +538,82 @@ def register_screen_hint(ctx, phones: Phones) -> None:
         log.warning("phone-twin: no screen hint in chat instructions: %s", exc)
 
 
-def register_phone_tools(ctx, phones: Phones) -> None:
+def capabilities_hint(
+    phones: Phones,
+    info=None,
+    *,
+    vscreen_ready: Optional[Callable[[], bool]] = None,
+    agenthub_ready: Optional[Callable[[], bool]] = None,
+) -> str:
+    """Compact (<120 words) live capabilities summary for explicit trusted surfaces only."""
+    if not trusted_tool_surface((info or {}).get("platform", "")) or on_messaging_platform():
+        return ""
+    names, offered_tools = phones.active_summary()
+    parts: List[str] = []
+    if names:
+        label = "Paired phone" if len(names) == 1 else "Paired phones"
+        parts.append(f"{label}: {', '.join(names)}.")
+    else:
+        parts.append("No paired Android phone is currently active.")
+
+    screen_armed = bool(vscreen_ready()) if vscreen_ready is not None else (VSCREEN_BRIDGE_TOOL in offered_tools)
+    if screen_armed:
+        parts.append(
+            "Shizuku screen control (phone_screen_launch, phone_screen_act, phone_screen_observe) is armed and ready."
+        )
+    else:
+        parts.append(
+            "Phone screen control (phone_screen_launch, phone_screen_act, phone_screen_observe) needs arming: "
+            "open Phone Control in Hermes Twin, grant Shizuku, and tap Arm."
+        )
+    parts.append(
+        "System prompts snapshot session start; if the user says they armed screen control mid-session, "
+        "call phone_screen_* directly to check live status instead of refusing."
+    )
+
+    base_tools = [t for t in offered_tools if t in TOOLS]
+    if not base_tools:
+        parts.append("No base phone_* tools enabled (enable in Settings -> Phone tools).")
+    elif len(base_tools) == len(TOOLS):
+        parts.append(f"Enabled phone tools: {', '.join(base_tools)}.")
+    else:
+        parts.append(f"Enabled phone tools: {', '.join(base_tools)} (more in Settings -> Phone tools).")
+
+    if agenthub_ready is not None and bool(agenthub_ready()):
+        parts.append("Schedule triage and AgentHub remote session tools are available.")
+    else:
+        parts.append("Schedule triage tools are available.")
+    return " ".join(parts)
+
+
+def register_capabilities_hint(
+    ctx,
+    phones: Phones,
+    *,
+    vscreen_ready: Optional[Callable[[], bool]] = None,
+    agenthub_ready: Optional[Callable[[], bool]] = None,
+) -> None:
+    register = getattr(ctx, "register_system_prompt_section", None)
+    if register is None:
+        return
+    try:
+        register(
+            CAPABILITIES_HINT_ID,
+            lambda info=None: capabilities_hint(
+                phones, info, vscreen_ready=vscreen_ready, agenthub_ready=agenthub_ready
+            ),
+        )
+    except (TypeError, ValueError) as exc:
+        log.warning("phone-twin: no capabilities hint in chat instructions: %s", exc)
+
+
+def register_phone_tools(
+    ctx,
+    phones: Phones,
+    *,
+    vscreen_ready: Optional[Callable[[], bool]] = None,
+    agenthub_ready: Optional[Callable[[], bool]] = None,
+) -> None:
     """Register all 14 Kyllene phone tools using uncached dynamic availability checks."""
     for name, (schema, _timeout, emoji) in TOOLS.items():
         def handler(args, session_id: str = "", _name=name, **_kwargs):
@@ -451,3 +642,4 @@ def register_phone_tools(ctx, phones: Phones) -> None:
         )
 
     register_screen_hint(ctx, phones)
+    register_capabilities_hint(ctx, phones, vscreen_ready=vscreen_ready, agenthub_ready=agenthub_ready)

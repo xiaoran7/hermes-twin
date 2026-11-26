@@ -12,6 +12,8 @@ import dev.hermeskotlin.core.schedule.ScheduleAlarmSync
 import dev.hermeskotlin.core.schedule.ScheduleCloudTransport
 import dev.hermeskotlin.core.schedule.ScheduleRepository
 import dev.hermeskotlin.core.storage.KeyValueStore
+import dev.hermeskotlin.core.vscreen.NativeShizukuBridge
+import dev.hermeskotlin.core.vscreen.NoOpNativeShizukuBridge
 import dev.hermeskotlin.core.vscreen.PhoneControlGuard
 import dev.hermeskotlin.core.vscreen.UnavailablePhoneControlGuard
 import dev.hermeskotlin.core.vscreen.VScreenClient
@@ -197,6 +199,7 @@ val coreModule = module {
             guard = getOrNull<PhoneControlGuard>() ?: UnavailablePhoneControlGuard,
             scope = get(),
             onWakeEvent = { relay.relay(it) },
+            nativeShizuku = getOrNull<NativeShizukuBridge>() ?: NoOpNativeShizukuBridge,
         )
     }
 

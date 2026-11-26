@@ -7,8 +7,26 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
+/** Execution backend for phone screen automation. */
+@Serializable
+enum class VScreenBackendMode {
+    /** Built-in Shizuku SDK + VirtualDisplay / main-screen automation (no external app required). */
+    NATIVE_SHIZUKU,
+    /** External Agent-VScreen HTTP companion app (advanced fallback). */
+    EXTERNAL_AGENT_VSCREEN,
+}
+
+/** Target display strategy when running in [VScreenBackendMode.NATIVE_SHIZUKU] mode. */
+@Serializable
+enum class ShizukuDisplayMode {
+    /** Experimental background Android VirtualDisplay (visual-only on most OEMs; falls back to main screen). */
+    VIRTUAL_DISPLAY,
+    /** Operate directly on the device's main screen (display 0; recommended default across Android 11–16). */
+    MAIN_SCREEN,
+}
+
 /**
- * Persistent connection configuration for local or tailnet Agent-VScreen.
+ * Persistent connection configuration for built-in Shizuku or external Agent-VScreen.
  * Stored via [dev.hermeskotlin.core.storage.KeyValueStore] (Android: AES-GCM Keystore encrypted).
  *
  * [armed] is strictly session-only (`@Transient`) and NEVER survives process restart or reboot.
@@ -34,6 +52,10 @@ data class VScreenConfig(
     val defaultSession: String = DEFAULT_SESSION,
     /** Optional shared secret required on incoming `com.kilon.agentvscreen.action.EVENT` broadcasts. */
     val eventSecret: String = "",
+    /** Active screen automation backend; defaults to built-in Shizuku SDK. */
+    val backendMode: VScreenBackendMode = VScreenBackendMode.NATIVE_SHIZUKU,
+    /** Display target mode when [backendMode] is [VScreenBackendMode.NATIVE_SHIZUKU]; defaults to Main Screen. */
+    val displayMode: ShizukuDisplayMode = ShizukuDisplayMode.MAIN_SCREEN,
 ) {
     /** Trimmed [endpointUrl] without trailing slashes. */
     val normalizedEndpoint: String
@@ -239,6 +261,10 @@ object VScreenCodes {
         "LAUNCH_FAILED",
         "LAUNCH_NOT_ON_TOP",
         "INPUT_FAILED",
+        "VIRTUAL_DISPLAY_INPUT_FAILED",
+        "UNSUPPORTED_ACTION",
+        "HANDOFF_UNSUPPORTED",
+        "PHONE_SCREEN_NOT_ARMED",
         "NO_SHOT",
     )
 

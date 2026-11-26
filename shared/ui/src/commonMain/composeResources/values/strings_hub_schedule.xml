@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- AgentHub Cookie Session Sign-in -->
+    <string name="agenthub_auth_mode_account">Account Sign-in</string>
+    <string name="agenthub_auth_mode_token">Bearer Token</string>
+    <string name="agenthub_email_label">Email</string>
+    <string name="agenthub_email_placeholder">you@example.com</string>
+    <string name="agenthub_password_label">Password</string>
+    <string name="agenthub_password_placeholder">Enter account password</string>
+    <string name="agenthub_password_support">Used once to sign in; never stored on this device.</string>
+    <string name="agenthub_sign_in_connect">Sign in &amp; Connect</string>
+    <string name="agenthub_sign_out">Sign out</string>
+    <string name="agenthub_signed_in_as">Signed in as %1$s</string>
+    <string name="agenthub_signed_in_session">Signed in with session cookie</string>
+    <string name="agenthub_banner_signed_in">Signed in to AgentHub as %1$s.</string>
+    <string name="agenthub_banner_signed_out">Signed out of AgentHub.</string>
+    <string name="agenthub_err_email_required">Account email is required.</string>
+    <string name="agenthub_err_password_required">Password is required.</string>
+    <string name="agenthub_err_invalid_credentials">Invalid email or password.</string>
+    <string name="agenthub_err_login_rate_limited">Too many sign-in attempts. Please wait a moment and try again.</string>
+    <string name="agenthub_err_cf_access_blocked">Blocked by Cloudflare Access. Check your CF-Access service token.</string>
+    <string name="agenthub_err_sign_in_failed">Sign-in failed. Check your gateway URL and credentials.</string>
+    <string name="agenthub_session_expired_banner">Session expired. Please sign in again.</string>
+    <string name="agenthub_token_expired_banner">Authentication expired. Please update your Bearer token.</string>
+    <string name="agenthub_sign_in_again">Sign in again</string>
+    <string name="agenthub_update_token">Update token</string>
+    <string name="agenthub_session_expired_title">Session expired</string>
+    <string name="agenthub_session_expired_body">Your AgentHub session expired. Sign in again to resume monitoring your workstations.</string>
+
+    <!-- Schedule Out-of-the-Box App Preset Selection -->
+    <string name="schedule_setup_choose_apps_title">Notification access is ready. Choose which apps to listen to.</string>
+    <string name="schedule_setup_choose_apps_action">Choose apps</string>
+    <string name="schedule_select_common_apps">Select common apps</string>
+    <string name="schedule_select_common_apps_hint">Only enables reading notifications for installed common apps; auto-creating events stays off.</string>
+    <string name="schedule_banner_common_apps_selected">Enabled notification reading for %1$d common apps (auto-create events stays off).</string>
+    <string name="schedule_banner_common_apps_already_selected">All %1$d installed common apps already have notification reading enabled.</string>
+    <string name="schedule_banner_no_common_apps">None of the common preset apps were found on this device. Toggle individual apps below.</string>
+</resources>

@@ -111,6 +111,13 @@ fun ScheduleScreen(
         }
     }
 
+    LaunchedEffect(ui.settingsNoticeMessage) {
+        if (ui.settingsNoticeMessage != null) {
+            delay(4_000)
+            viewModel.dismissSettingsNotice()
+        }
+    }
+
     PlatformBackHandler(enabled = true) {
         if (ui.settingsOpen) viewModel.closeSettings() else onBack()
     }
@@ -141,6 +148,7 @@ fun ScheduleScreen(
         onBatchIntervalChange = viewModel::setBatchIntervalMinutes,
         onAppCaptureAllowedChange = viewModel::setAppCaptureAllowed,
         onAppAutoEventAllowedChange = viewModel::setAppAutoEventAllowed,
+        onSelectCommonApps = { viewModel.selectCommonApps(installedApps) },
     )
 }
 
@@ -168,6 +176,7 @@ fun ScheduleContent(
     onBatchIntervalChange: (Int) -> Unit,
     onAppCaptureAllowedChange: (String, Boolean) -> Unit,
     onAppAutoEventAllowedChange: (String, Boolean) -> Unit,
+    onSelectCommonApps: () -> Unit = {},
     exactAlarmGranted: Boolean = true,
     postNotificationsGranted: Boolean = true,
     onOpenExactAlarmSettings: () -> Unit = {},
@@ -240,6 +249,35 @@ fun ScheduleContent(
                                 )
                             }
                         }
+                    }
+                }
+            }
+
+            if (ui.isLoaded && notificationAccessGranted && policy.captureMode == CaptureMode.Allowlist && policy.allowedPackages.isEmpty()) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 4.dp),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            stringResource(Res.string.schedule_setup_choose_apps_title),
+                            style = Theme[typography][bodySmall],
+                            color = Theme[colors][textColor],
+                            modifier = Modifier.weight(1f),
+                        )
+                        Button(
+                            text = stringResource(Res.string.schedule_setup_choose_apps_action),
+                            onClick = onOpenSettings,
+                            variant = ButtonVariant.Primary,
+                            size = ButtonSize.Small,
+                        )
                     }
                 }
             }
@@ -328,6 +366,8 @@ fun ScheduleContent(
         onBatchIntervalChange = onBatchIntervalChange,
         onAppCaptureAllowedChange = onAppCaptureAllowedChange,
         onAppAutoEventAllowedChange = onAppAutoEventAllowedChange,
+        onSelectCommonApps = onSelectCommonApps,
+        noticeMessage = ui.settingsNoticeMessage?.text(),
     )
 }
 

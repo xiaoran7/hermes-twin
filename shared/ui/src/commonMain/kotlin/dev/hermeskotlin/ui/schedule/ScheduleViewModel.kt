@@ -49,11 +49,13 @@ data class AppConsentCandidate(
 /** Immutable UI state rendered by [ScheduleScreen]. */
 data class ScheduleUiState(
     val schedule: ScheduleState = ScheduleState(),
+    val isLoaded: Boolean = false,
     val selectedTab: ScheduleTab = ScheduleTab.Upcoming,
     val ledgerFilter: LedgerFilter = LedgerFilter.All,
     val settingsOpen: Boolean = false,
     val syncing: Boolean = false,
     val bannerMessage: Words? = null,
+    val settingsNoticeMessage: Words? = null,
     val nowEpochMs: Long = 0L,
     val tzOffsetMinutes: Int = 480,
 ) {
@@ -95,9 +97,6 @@ class ScheduleViewModel(
 
     init {
         viewModelScope.launch {
-            repository.load()
-        }
-        viewModelScope.launch {
             repository.state.collect { scheduleState ->
                 val now = nowMillis()
                 _uiState.update { cur ->
@@ -107,6 +106,18 @@ class ScheduleViewModel(
                         tzOffsetMinutes = tzOffsetProvider(now),
                     )
                 }
+            }
+        }
+        viewModelScope.launch {
+            val loaded = repository.load()
+            val now = nowMillis()
+            _uiState.update { cur ->
+                cur.copy(
+                    schedule = loaded,
+                    isLoaded = true,
+                    nowEpochMs = now,
+                    tzOffsetMinutes = tzOffsetProvider(now),
+                )
             }
         }
     }
@@ -120,15 +131,19 @@ class ScheduleViewModel(
     }
 
     fun openSettings() {
-        _uiState.update { it.copy(settingsOpen = true) }
+        _uiState.update { it.copy(settingsOpen = true, settingsNoticeMessage = null) }
     }
 
     fun closeSettings() {
-        _uiState.update { it.copy(settingsOpen = false) }
+        _uiState.update { it.copy(settingsOpen = false, settingsNoticeMessage = null) }
     }
 
     fun dismissBanner() {
         _uiState.update { it.copy(bannerMessage = null) }
+    }
+
+    fun dismissSettingsNotice() {
+        _uiState.update { it.copy(settingsNoticeMessage = null) }
     }
 
     fun confirmProposal(proposalId: String) {
@@ -260,7 +275,7 @@ class ScheduleViewModel(
             } else {
                 words(Res.string.schedule_banner_cloud_disabled)
             }
-            _uiState.update { it.copy(bannerMessage = msg) }
+            _uiState.update { it.copy(settingsNoticeMessage = msg) }
         }
     }
 
@@ -276,12 +291,60 @@ class ScheduleViewModel(
         }
     }
 
+    /**
+     * One-tap preset enabling notification reading (`allowedPackages`) for common installed apps.
+     *
+     * Privacy invariant: only applies in [CaptureMode.Allowlist], computes newly added packages
+     * atomically inside [ScheduleRepository.updatePolicy], and NEVER enables `autoEventPackages`
+     * or `cloudTriageEnabled`.
+     */
+    fun selectCommonApps(installedApps: List<AppConsentCandidate>) {
+        if (_uiState.value.isLoaded && _uiState.value.schedule.policy.captureMode != CaptureMode.Allowlist) {
+            return
+        }
+        val matched = matchCommonNotificationPackages(installedApps)
+        viewModelScope.launch {
+            if (matched.isEmpty()) {
+                val policy = repository.load().policy
+                if (policy.captureMode != CaptureMode.Allowlist) return@launch
+                _uiState.update {
+                    it.copy(settingsNoticeMessage = words(Res.string.schedule_banner_no_common_apps))
+                }
+                return@launch
+            }
+            var appliedInAllowlist = false
+            var newlyAddedCount = 0
+            repository.updatePolicy { current ->
+                if (current.captureMode != CaptureMode.Allowlist) {
+                    appliedInAllowlist = false
+                    current
+                } else {
+                    appliedInAllowlist = true
+                    val newlyAdded = matched - current.allowedPackages
+                    newlyAddedCount = newlyAdded.size
+                    if (newlyAdded.isEmpty()) {
+                        current
+                    } else {
+                        current.copy(allowedPackages = current.allowedPackages + matched)
+                    }
+                }
+            }
+            if (!appliedInAllowlist) return@launch
+            val msg = if (newlyAddedCount > 0) {
+                words(Res.string.schedule_banner_common_apps_selected, newlyAddedCount)
+            } else {
+                words(Res.string.schedule_banner_common_apps_already_selected, matched.size)
+            }
+            _uiState.update { it.copy(settingsNoticeMessage = msg) }
+        }
+    }
+
     fun setAppAutoEventAllowed(packageName: String, allowed: Boolean) {
         viewModelScope.launch {
             val applied = repository.setAppAutoEventAllowed(packageName, allowed)
             if (!applied && allowed) {
                 _uiState.update {
-                    it.copy(bannerMessage = words(Res.string.schedule_banner_require_read_first))
+                    it.copy(settingsNoticeMessage = words(Res.string.schedule_banner_require_read_first))
                 }
             }
         }

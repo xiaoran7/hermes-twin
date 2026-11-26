@@ -125,6 +125,8 @@
         </intent>
         <!-- The Health phone tool: Health Connect, an app of its own before Android 14. -->
         <package android:name="com.google.android.apps.healthdata" />
+        <!-- Native Shizuku manager package visibility on Android 11+. -->
+        <package android:name="moe.shizuku.privileged.api" />
     </queries>
 
     <!--
@@ -495,5 +497,14 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/attachment_paths" />
         </provider>
+
+        <!-- Official Shizuku binder provider for native privileged automation without external helper apps. -->
+        <provider
+            android:name="rikka.shizuku.ShizukuProvider"
+            android:authorities="${applicationId}.shizuku"
+            android:enabled="true"
+            android:exported="true"
+            android:multiprocess="false"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
     </application>
 </manifest>

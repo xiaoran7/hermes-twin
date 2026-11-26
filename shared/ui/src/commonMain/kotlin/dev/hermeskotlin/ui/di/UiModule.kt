@@ -84,7 +84,7 @@ val uiModule = module {
     single { ReplySpeakerSource() }
     // Watched places are the platform's; one without them shows none.
     viewModel { PhoneToolsViewModel(get(), get(), getOrNull<WatchedPlaces>() ?: NoWatchedPlaces) }
-    viewModelOf(::PhoneControlViewModel)
+    viewModel { PhoneControlViewModel(get(), getOrNull(), getOrNull()) }
     viewModel { ScheduleViewModel(get(), get(), getOrNull<ScheduleSpoolDrainer>() ?: NoOpScheduleSpoolDrainer) }
     viewModelOf(::AgentHubViewModel)
 }

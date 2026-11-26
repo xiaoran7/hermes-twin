@@ -2,18 +2,12 @@ package dev.hermeskotlin.ui.agenthub
 
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
-import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import dev.hermeskotlin.core.agenthub.AgentHubConfig
-import dev.hermeskotlin.core.agenthub.AgentHubConnectionTestResult
-import dev.hermeskotlin.core.agenthub.AgentHubException
 import dev.hermeskotlin.core.agenthub.AgentHubProviderFilter
 import dev.hermeskotlin.core.agenthub.AgentHubRepository
 import dev.hermeskotlin.core.agenthub.AgentHubSession
-import dev.hermeskotlin.core.agenthub.AgentHubSnapshot
 import dev.hermeskotlin.core.agenthub.AgentHubTranscriptState
-import dev.hermeskotlin.core.agenthub.validateAgentHubEndpoint
 import dev.hermeskotlin.ui.inbox.Words
 import dev.hermeskotlin.ui.inbox.words
 import dev.hermeskotlin.ui.resources.*
@@ -27,86 +21,15 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
-/** Immutable UI state for the AgentHub workstations overview and live session detail view. */
-data class AgentHubUiState(
-    val config: AgentHubConfig = AgentHubConfig(),
-    val isConfigLoaded: Boolean = false,
-    val snapshot: AgentHubSnapshot = AgentHubSnapshot(),
-    val selectedProvider: AgentHubProviderFilter = AgentHubProviderFilter.All,
-    val selectedRunnerId: String? = null,
-    val selectedSessionKey: String? = null,
-    val selectedSessionDetail: AgentHubSession? = null,
-    val transcript: AgentHubTranscriptState = AgentHubTranscriptState(),
-    val isRefreshing: Boolean = false,
-    val isLoadingTranscript: Boolean = false,
-    val isSendingPrompt: Boolean = false,
-    val isInterrupting: Boolean = false,
-    val busyInterventionIds: Set<String> = emptySet(),
-    val showConfigSheet: Boolean = false,
-    val isTestingConnection: Boolean = false,
-    val isSavingConfig: Boolean = false,
-    val configUrlError: Words? = null,
-    val connectionTestResult: AgentHubConnectionTestResult? = null,
-    val connectionTestError: Words? = null,
-    val errorMessage: Words? = null,
-    val statusBanner: Words? = null,
-) {
-    val isConfigured: Boolean get() = config.isConfigured
-
-    val onlineRunnerCount: Int get() = snapshot.runners.count { it.online }
-
-    val selectedSession: AgentHubSession?
-        get() {
-            val key = selectedSessionKey ?: return null
-            return selectedSessionDetail?.takeIf { it.key == key }
-                ?: snapshot.sessions.firstOrNull { it.key == key }
-        }
-
-    val pendingApprovalCount: Int
-        get() = snapshot.sessions.count { it.hasPendingApproval }
-
-    val filteredSessions: List<AgentHubSession>
-        get() = snapshot.sessions
-            .asSequence()
-            .filter { session ->
-                selectedRunnerId == null || session.runnerId == selectedRunnerId
-            }
-            .filter { session ->
-                selectedProvider.matches(session.provider)
-            }
-            .sortedWith(
-                compareByDescending<AgentHubSession> { it.hasPendingApproval }
-                    .thenByDescending { it.isRunning }
-                    .thenByDescending { it.updatedAt.orEmpty() },
-            )
-            .toList()
-
-    val providerCounts: Map<AgentHubProviderFilter, Int>
-        get() {
-            val scoped = if (selectedRunnerId == null) {
-                snapshot.sessions
-            } else {
-                snapshot.sessions.filter { it.runnerId == selectedRunnerId }
-            }
-            return AgentHubProviderFilter.entries.associateWith { filter ->
-                scoped.count { filter.matches(it.provider) }
-            }
-        }
-}
-
 /**
  * ViewModel driving the AgentHub Workstations screen and live remote session conversation view.
  * Relies on [AgentHubRepository] for single-flight snapshot polling (25s default) and incremental
- * transcript folding.
+ * transcript folding, and delegates gateway config/auth sheet actions to [AgentHubConfigActions].
  */
 class AgentHubViewModel(
     private val repository: AgentHubRepository,
 ) : ViewModel() {
 
-    val gatewayUrlField = TextFieldState()
-    val bearerTokenField = TextFieldState()
-    val cfClientIdField = TextFieldState()
-    val cfClientSecretField = TextFieldState()
     val promptField = TextFieldState()
 
     private val _state = MutableStateFlow(AgentHubUiState())
@@ -114,10 +37,31 @@ class AgentHubViewModel(
 
     private var snapshotPollJob: Job? = null
     private var sessionPollJob: Job? = null
+    private var manualRefreshJob: Job? = null
+    private var manualSessionRefreshJob: Job? = null
     private var sessionDetailJob: Job? = null
     private var transcriptCollectJob: Job? = null
-    private var syncedConfigFieldsOnce = false
     private var lastReportedSnapshotError: Words? = null
+
+    private val configActions = AgentHubConfigActions(
+        repository = repository,
+        state = _state,
+        scope = viewModelScope,
+        onStopPolling = ::stopPolling,
+        onCancelManualRefreshes = ::cancelManualRefreshes,
+        onCloseSession = ::closeSession,
+        onRefreshAndStartPolling = {
+            refreshNow()
+            startPolling()
+        },
+    )
+
+    val gatewayUrlField: TextFieldState get() = configActions.gatewayUrlField
+    val emailField: TextFieldState get() = configActions.emailField
+    val passwordField: TextFieldState get() = configActions.passwordField
+    val bearerTokenField: TextFieldState get() = configActions.bearerTokenField
+    val cfClientIdField: TextFieldState get() = configActions.cfClientIdField
+    val cfClientSecretField: TextFieldState get() = configActions.cfClientSecretField
 
     init {
         observeRepository()
@@ -132,13 +76,34 @@ class AgentHubViewModel(
         viewModelScope.launch {
             repository.config.collect { cfg ->
                 _state.update { it.copy(config = cfg) }
-                if (!syncedConfigFieldsOnce && (cfg.isConfigured || repository.isConfigLoaded.value)) {
-                    // Never overwrite fields the user is actively editing in the config sheet.
-                    if (!_state.value.showConfigSheet && !hasConfigDraftInput()) {
-                        populateConfigFields(cfg)
+                configActions.onConfigObserved(cfg)
+            }
+        }
+        viewModelScope.launch {
+            repository.isSessionExpired.collect { expired ->
+                if (expired) {
+                    stopPolling()
+                    lastReportedSnapshotError = null
+                    _state.update {
+                        it.copy(
+                            isSessionExpired = true,
+                            authExpiredReason = repository.authExpiredReason.value,
+                            errorMessage = null,
+                        )
                     }
-                    syncedConfigFieldsOnce = true
+                } else {
+                    _state.update {
+                        it.copy(
+                            isSessionExpired = false,
+                            authExpiredReason = null,
+                        )
+                    }
                 }
+            }
+        }
+        viewModelScope.launch {
+            repository.authExpiredReason.collect { reason ->
+                _state.update { it.copy(authExpiredReason = reason) }
             }
         }
         viewModelScope.launch {
@@ -161,7 +126,7 @@ class AgentHubViewModel(
         }
         viewModelScope.launch {
             repository.lastSnapshotError.collect { err ->
-                if (err != null) {
+                if (err != null && !repository.isSessionExpired.value) {
                     val wrapped = Words.Raw(err)
                     lastReportedSnapshotError = wrapped
                     _state.update { it.copy(errorMessage = wrapped) }
@@ -178,6 +143,7 @@ class AgentHubViewModel(
 
     /** Starts single-flight 25s session polling while the Workstations screen is started/foreground. */
     fun startPolling() {
+        if (_state.value.isSessionExpired || repository.isSessionExpired.value) return
         if (snapshotPollJob?.isActive != true) {
             snapshotPollJob = repository.startSnapshotPolling(viewModelScope)
         }
@@ -187,31 +153,43 @@ class AgentHubViewModel(
         }
     }
 
-    /** Pauses background polling when leaving the Workstations screen or backgrounding the app. */
+    /** Pauses background polling and cancels in-flight manual refreshes. */
     fun stopPolling() {
         snapshotPollJob?.cancel()
         snapshotPollJob = null
         sessionPollJob?.cancel()
         sessionPollJob = null
+        cancelManualRefreshes()
+    }
+
+    private fun cancelManualRefreshes() {
+        manualRefreshJob?.cancel()
+        manualRefreshJob = null
+        manualSessionRefreshJob?.cancel()
+        manualSessionRefreshJob = null
     }
 
     fun refreshNow() {
+        if (_state.value.isSessionExpired) {
+            openConfigSheetForReauth()
+            return
+        }
         if (!_state.value.isConfigured) {
             openConfigSheet()
             return
         }
-        viewModelScope.launch {
+        manualRefreshJob?.cancel()
+        manualRefreshJob = viewModelScope.launch {
             val result = repository.refreshSnapshot()
             result.fold(
                 onSuccess = {
                     _state.update { it.copy(errorMessage = null) }
                 },
                 onFailure = { err ->
-                    _state.update {
-                        it.copy(
-                            errorMessage = err.message?.takeIf { msg -> msg.isNotBlank() }?.let { msg -> Words.Raw(msg) }
-                                ?: words(Res.string.agenthub_err_refresh_failed),
-                        )
+                    if (!repository.isSessionExpired.value) {
+                        _state.update {
+                            it.copy(errorMessage = err.toAgentHubWords(Res.string.agenthub_err_refresh_failed))
+                        }
                     }
                 },
             )
@@ -230,6 +208,8 @@ class AgentHubViewModel(
 
     fun openSession(session: AgentHubSession) {
         sessionPollJob?.cancel()
+        manualSessionRefreshJob?.cancel()
+        manualSessionRefreshJob = null
         sessionDetailJob?.cancel()
         transcriptCollectJob?.cancel()
         promptField.clearText()
@@ -278,6 +258,8 @@ class AgentHubViewModel(
     fun closeSession() {
         sessionPollJob?.cancel()
         sessionPollJob = null
+        manualSessionRefreshJob?.cancel()
+        manualSessionRefreshJob = null
         sessionDetailJob?.cancel()
         sessionDetailJob = null
         transcriptCollectJob?.cancel()
@@ -300,10 +282,15 @@ class AgentHubViewModel(
     }
 
     fun refreshSelectedSession() {
+        if (_state.value.isSessionExpired) {
+            openConfigSheetForReauth()
+            return
+        }
         val session = _state.value.selectedSession ?: return
         val targetKey = session.key
         _state.update { it.copy(isLoadingTranscript = true) }
-        viewModelScope.launch {
+        manualSessionRefreshJob?.cancel()
+        manualSessionRefreshJob = viewModelScope.launch {
             repository.fetchSessionDetail(session.runnerId, session.hubSessionId)
             val result = repository.pollSessionEvents(session.runnerId, session.hubSessionId)
             _state.update { current ->
@@ -315,131 +302,44 @@ class AgentHubViewModel(
                     onFailure = { err ->
                         current.copy(
                             isLoadingTranscript = false,
-                            errorMessage = err.message?.takeIf { msg -> msg.isNotBlank() }?.let { msg -> Words.Raw(msg) }
-                                ?: current.errorMessage,
-                        )
-                    },
-                )
-            }
-        }
-    }
-
-    fun openConfigSheet() {
-        syncedConfigFieldsOnce = true
-        populateConfigFields(_state.value.config)
-        _state.update {
-            it.copy(
-                showConfigSheet = true,
-                configUrlError = null,
-                connectionTestResult = null,
-                connectionTestError = null,
-            )
-        }
-    }
-
-    fun closeConfigSheet() {
-        _state.update {
-            it.copy(
-                showConfigSheet = false,
-                configUrlError = null,
-            )
-        }
-    }
-
-    fun testConfigConnection() {
-        if (_state.value.isTestingConnection) return
-        val candidate = buildDraftConfig()
-        val urlValidationError = validateDraftConfig(candidate)
-        if (urlValidationError != null) {
-            _state.update {
-                it.copy(
-                    configUrlError = urlValidationError,
-                    connectionTestResult = AgentHubConnectionTestResult(ok = false),
-                    connectionTestError = urlValidationError,
-                )
-            }
-            return
-        }
-        _state.update {
-            it.copy(
-                isTestingConnection = true,
-                configUrlError = null,
-                connectionTestResult = null,
-                connectionTestError = null,
-            )
-        }
-        viewModelScope.launch {
-            val result = repository.testConnection(candidate)
-            _state.update { current ->
-                result.fold(
-                    onSuccess = { ok ->
-                        current.copy(
-                            isTestingConnection = false,
-                            connectionTestResult = ok,
-                            connectionTestError = if (ok.ok) {
+                            errorMessage = if (repository.isSessionExpired.value) {
                                 null
                             } else {
-                                ok.message.takeIf { msg -> msg.isNotBlank() }?.let { msg -> Words.Raw(msg) }
-                                    ?: words(Res.string.agenthub_err_connection_test_failed)
+                                err.message?.takeIf { msg -> msg.isNotBlank() }?.let { msg -> Words.Raw(msg) }
+                                    ?: current.errorMessage
                             },
                         )
                     },
-                    onFailure = { err ->
-                        val errWords = err.message?.takeIf { msg -> msg.isNotBlank() }?.let { msg -> Words.Raw(msg) }
-                            ?: words(Res.string.agenthub_err_connection_test_failed)
-                        current.copy(
-                            isTestingConnection = false,
-                            configUrlError = if (err is AgentHubException.InvalidUrl || err is AgentHubException.InsecureTransport) errWords else null,
-                            connectionTestResult = AgentHubConnectionTestResult(ok = false),
-                            connectionTestError = errWords,
-                        )
-                    },
                 )
             }
         }
     }
 
-    fun saveConfigAndConnect() {
-        if (_state.value.isSavingConfig) return
-        val candidate = buildDraftConfig()
-        val urlValidationError = validateDraftConfig(candidate)
-        if (urlValidationError != null) {
-            _state.update { it.copy(configUrlError = urlValidationError) }
-            return
-        }
-        _state.update { it.copy(isSavingConfig = true, configUrlError = null) }
-        viewModelScope.launch {
-            repository.saveConfig(candidate)
-            _state.update {
-                it.copy(
-                    isSavingConfig = false,
-                    showConfigSheet = false,
-                    errorMessage = null,
-                    statusBanner = words(Res.string.agenthub_banner_gateway_saved),
-                )
-            }
-            repository.refreshSnapshot()
-            startPolling()
-        }
-    }
+    fun openConfigSheet() = configActions.openConfigSheet()
 
-    fun clearConfig() {
-        viewModelScope.launch {
-            stopPolling()
-            closeSession()
-            repository.clearConfig()
-            populateConfigFields(AgentHubConfig())
-            _state.update {
-                it.copy(
-                    showConfigSheet = false,
-                    connectionTestResult = null,
-                    connectionTestError = null,
-                    errorMessage = null,
-                    statusBanner = words(Res.string.agenthub_banner_disconnected),
-                )
-            }
-        }
-    }
+    fun openConfigSheetForReauth() = configActions.openConfigSheet()
+
+    fun closeConfigSheet() = configActions.closeConfigSheet()
+
+    fun selectAuthMode(mode: AgentHubAuthMode) = configActions.selectAuthMode(mode)
+
+    fun loginWithPassword() = configActions.loginWithPassword()
+
+    fun loginWithPassword(
+        baseUrl: String,
+        email: String,
+        password: String,
+        cfClientId: String = "",
+        cfClientSecret: String = "",
+    ) = configActions.loginWithPassword(baseUrl, email, password, cfClientId, cfClientSecret)
+
+    fun signOut() = configActions.signOut()
+
+    fun testConfigConnection() = configActions.testConfigConnection()
+
+    fun saveConfigAndConnect() = configActions.saveConfigAndConnect()
+
+    fun clearConfig() = configActions.clearConfig()
 
     fun sendPrompt() {
         val session = _state.value.selectedSession ?: return
@@ -472,8 +372,8 @@ class AgentHubViewModel(
                         if (current.selectedSessionKey != targetKey) return@update current
                         current.copy(
                             isSendingPrompt = false,
-                            errorMessage = err.message?.takeIf { msg -> msg.isNotBlank() }?.let { msg -> Words.Raw(msg) }
-                                ?: words(Res.string.agenthub_err_send_prompt_failed),
+                            errorMessage = if (repository.isSessionExpired.value) null
+                            else err.toAgentHubWords(Res.string.agenthub_err_send_prompt_failed),
                         )
                     }
                 },
@@ -519,8 +419,8 @@ class AgentHubViewModel(
                     onFailure = { err ->
                         current.copy(
                             busyInterventionIds = current.busyInterventionIds - cleanRequestId,
-                            errorMessage = err.message?.takeIf { msg -> msg.isNotBlank() }?.let { msg -> Words.Raw(msg) }
-                                ?: words(Res.string.agenthub_err_decision_failed),
+                            errorMessage = if (repository.isSessionExpired.value) null
+                            else err.toAgentHubWords(Res.string.agenthub_err_decision_failed),
                         )
                     },
                 )
@@ -563,8 +463,8 @@ class AgentHubViewModel(
                     onFailure = { err ->
                         current.copy(
                             busyInterventionIds = current.busyInterventionIds - cleanRequestId,
-                            errorMessage = err.message?.takeIf { msg -> msg.isNotBlank() }?.let { msg -> Words.Raw(msg) }
-                                ?: words(Res.string.agenthub_err_answer_failed),
+                            errorMessage = if (repository.isSessionExpired.value) null
+                            else err.toAgentHubWords(Res.string.agenthub_err_answer_failed),
                         )
                     },
                 )
@@ -598,8 +498,8 @@ class AgentHubViewModel(
                     onFailure = { err ->
                         current.copy(
                             isInterrupting = false,
-                            errorMessage = err.message?.takeIf { msg -> msg.isNotBlank() }?.let { msg -> Words.Raw(msg) }
-                                ?: words(Res.string.agenthub_err_interrupt_failed),
+                            errorMessage = if (repository.isSessionExpired.value) null
+                            else err.toAgentHubWords(Res.string.agenthub_err_interrupt_failed),
                         )
                     },
                 )
@@ -616,6 +516,7 @@ class AgentHubViewModel(
     }
 
     override fun onCleared() {
+        configActions.clearSensitiveFields()
         stopPolling()
         sessionDetailJob?.cancel()
         transcriptCollectJob?.cancel()
@@ -624,10 +525,13 @@ class AgentHubViewModel(
 
     private fun startSessionEventPolling(runnerId: String, hubId: String) {
         sessionPollJob?.cancel()
+        if (_state.value.isSessionExpired || repository.isSessionExpired.value) return
         val targetKey = "$runnerId/$hubId"
         sessionPollJob = viewModelScope.launch {
             while (currentCoroutineContext().isActive) {
+                if (repository.isSessionExpired.value) break
                 val result = repository.pollSessionEvents(runnerId, hubId)
+                val expiredNow = repository.isSessionExpired.value
                 _state.update { current ->
                     if (current.selectedSessionKey != targetKey) return@update current
                     result.fold(
@@ -637,47 +541,19 @@ class AgentHubViewModel(
                         onFailure = { err ->
                             current.copy(
                                 isLoadingTranscript = false,
-                                errorMessage = err.message?.takeIf { msg -> msg.isNotBlank() }?.let { msg -> Words.Raw(msg) }
-                                    ?: current.errorMessage,
+                                errorMessage = if (expiredNow) {
+                                    null
+                                } else {
+                                    err.message?.takeIf { msg -> msg.isNotBlank() }?.let { msg -> Words.Raw(msg) }
+                                        ?: current.errorMessage
+                                },
                             )
                         },
                     )
                 }
+                if (expiredNow) break
                 delay(SESSION_EVENT_POLL_INTERVAL_MS)
             }
-        }
-    }
-
-    private fun hasConfigDraftInput(): Boolean =
-        gatewayUrlField.text.isNotEmpty() ||
-            bearerTokenField.text.isNotEmpty() ||
-            cfClientIdField.text.isNotEmpty() ||
-            cfClientSecretField.text.isNotEmpty()
-
-    private fun populateConfigFields(cfg: AgentHubConfig) {
-        gatewayUrlField.setTextAndPlaceCursorAtEnd(cfg.baseUrl)
-        bearerTokenField.setTextAndPlaceCursorAtEnd(cfg.bearerToken)
-        cfClientIdField.setTextAndPlaceCursorAtEnd(cfg.cfClientId)
-        cfClientSecretField.setTextAndPlaceCursorAtEnd(cfg.cfClientSecret)
-    }
-
-    private fun buildDraftConfig(): AgentHubConfig = AgentHubConfig(
-        baseUrl = gatewayUrlField.text.toString(),
-        bearerToken = bearerTokenField.text.toString(),
-        cfClientId = cfClientIdField.text.toString(),
-        cfClientSecret = cfClientSecretField.text.toString(),
-        pollIntervalSeconds = _state.value.config.pollIntervalSeconds,
-    ).sanitized()
-
-    private fun validateDraftConfig(candidate: AgentHubConfig): Words? {
-        if (candidate.baseUrl.isBlank()) return words(Res.string.agenthub_err_url_required)
-        if (candidate.bearerToken.isBlank()) return words(Res.string.agenthub_err_token_required)
-        return try {
-            validateAgentHubEndpoint(candidate.baseUrl)
-            null
-        } catch (e: AgentHubException) {
-            e.message?.takeIf { it.isNotBlank() }?.let { Words.Raw(it) }
-                ?: words(Res.string.agenthub_err_invalid_url)
         }
     }
 

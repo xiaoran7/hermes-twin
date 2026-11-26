@@ -30,3 +30,9 @@
     public <init>();
     public java.lang.String executeMacro(org.scilab.forge.jlatexmath.TeXParser, java.lang.String[]);
 }
+
+# Native Shizuku UserService & AIDL IPC (Shizuku invokes destroy() via transaction code 16777114 and reflects constructors).
+-keep class dev.hermeskotlin.android.shizuku.ShizukuShellUserService { *; }
+-keep class dev.hermeskotlin.android.shizuku.IShizukuShellService { *; }
+-keep class dev.hermeskotlin.android.shizuku.IShizukuShellService$** { *; }
+-keep class rikka.shizuku.** { *; }

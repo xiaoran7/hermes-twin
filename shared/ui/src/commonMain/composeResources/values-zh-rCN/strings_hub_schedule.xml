@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- AgentHub 账号会话登录 -->
+    <string name="agenthub_auth_mode_account">账号登录</string>
+    <string name="agenthub_auth_mode_token">Bearer Token</string>
+    <string name="agenthub_email_label">邮箱</string>
+    <string name="agenthub_email_placeholder">you@example.com</string>
+    <string name="agenthub_password_label">密码</string>
+    <string name="agenthub_password_placeholder">输入账号密码</string>
+    <string name="agenthub_password_support">仅用于登录换取会话 Cookie，不会在本地保存明文密码。</string>
+    <string name="agenthub_sign_in_connect">登录并连接</string>
+    <string name="agenthub_sign_out">退出登录</string>
+    <string name="agenthub_signed_in_as">已登录：%1$s</string>
+    <string name="agenthub_signed_in_session">已通过会话 Cookie 登录</string>
+    <string name="agenthub_banner_signed_in">已登录 AgentHub（%1$s）。</string>
+    <string name="agenthub_banner_signed_out">已退出 AgentHub 登录。</string>
+    <string name="agenthub_err_email_required">请填写账号邮箱。</string>
+    <string name="agenthub_err_password_required">请填写账号密码。</string>
+    <string name="agenthub_err_invalid_credentials">邮箱或密码错误。</string>
+    <string name="agenthub_err_login_rate_limited">登录尝试过于频繁，请稍后再试。</string>
+    <string name="agenthub_err_cf_access_blocked">被 Cloudflare Access 拦截，请检查 CF-Access 服务令牌。</string>
+    <string name="agenthub_err_sign_in_failed">登录失败，请检查网关地址和账号密码。</string>
+    <string name="agenthub_session_expired_banner">登录已过期，请重新登录。</string>
+    <string name="agenthub_token_expired_banner">认证已失效，请重新配置 Bearer Token。</string>
+    <string name="agenthub_sign_in_again">重新登录</string>
+    <string name="agenthub_update_token">更新令牌</string>
+    <string name="agenthub_session_expired_title">登录已过期</string>
+    <string name="agenthub_session_expired_body">AgentHub 登录会话已过期，请重新登录以恢复工作站连接。</string>
+
+    <!-- 日程通知监听开箱预设 -->
+    <string name="schedule_setup_choose_apps_title">通知读取权限已就绪，请选择要监听的应用。</string>
+    <string name="schedule_setup_choose_apps_action">选择监听应用</string>
+    <string name="schedule_select_common_apps">一键勾选常见应用</string>
+    <string name="schedule_select_common_apps_hint">仅为已安装的常见应用开启读取通知，不会开启自动建日程。</string>
+    <string name="schedule_banner_common_apps_selected">已为 %1$d 个常见应用开启读取通知（自动建日程保持关闭）。</string>
+    <string name="schedule_banner_common_apps_already_selected">已安装的 %1$d 个常见应用均已开启读取通知。</string>
+    <string name="schedule_banner_no_common_apps">未在本机检测到预设的常见应用，请在下方列表中手动勾选。</string>
+</resources>

@@ -26,6 +26,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.composables.icons.lucide.ListChecks
 import com.composables.icons.lucide.Lock
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.ShieldAlert
@@ -76,6 +77,38 @@ import org.jetbrains.compose.resources.stringResource
 
 private val BATCH_INTERVAL_OPTIONS = listOf(5, 15, 30, 60)
 
+/** Common messaging, work, delivery, SMS, and mail apps supported by one-tap preset selection. */
+val COMMON_NOTIFICATION_PRESET_PACKAGES: Set<String> = linkedSetOf(
+    "com.tencent.mm",
+    "com.tencent.mobileqq",
+    "com.alibaba.android.rimet",
+    "com.ss.android.lark",
+    "com.tencent.wework",
+    "com.cainiao.wireless",
+    "com.sf.activity",
+    "com.android.mms",
+    "com.google.android.apps.messaging",
+    "com.vivo.message",
+    "com.android.email",
+    "com.tencent.androidqqmail",
+    "com.google.android.gm",
+    "org.telegram.messenger",
+    "com.Slack",
+    "com.whatsapp",
+)
+
+/**
+ * Pure helper matching [installedApps] against [COMMON_NOTIFICATION_PRESET_PACKAGES].
+ * Returned package names are used ONLY for notification-read consent (`allowedPackages`),
+ * never for `autoEventPackages`.
+ */
+fun matchCommonNotificationPackages(installedApps: List<AppConsentCandidate>): Set<String> =
+    installedApps
+        .asSequence()
+        .map { it.packageName.trim() }
+        .filter { it.isNotEmpty() && it in COMMON_NOTIFICATION_PRESET_PACKAGES }
+        .toCollection(LinkedHashSet())
+
 @Composable
 private fun defaultAppCandidates(): List<AppConsentCandidate> = listOf(
     AppConsentCandidate("com.tencent.mm", stringResource(Res.string.schedule_default_app_wechat)),
@@ -107,6 +140,8 @@ fun ScheduleSettingsSheet(
     onBatchIntervalChange: (Int) -> Unit,
     onAppCaptureAllowedChange: (String, Boolean) -> Unit,
     onAppAutoEventAllowedChange: (String, Boolean) -> Unit,
+    onSelectCommonApps: () -> Unit = {},
+    noticeMessage: String? = null,
     exactAlarmGranted: Boolean = true,
     postNotificationsGranted: Boolean = true,
     onOpenExactAlarmSettings: () -> Unit = {},
@@ -132,6 +167,23 @@ fun ScheduleSettingsSheet(
                 .padding(horizontal = 16.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
+            if (!noticeMessage.isNullOrBlank()) {
+                val noticeShape = RoundedCornerShape(Theme[radii][radiusSmall])
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Theme[colors][surface2], noticeShape)
+                        .border(1.dp, Theme[colors][stroke], noticeShape)
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                ) {
+                    Text(
+                        text = noticeMessage,
+                        style = Theme[typography][caption],
+                        color = Theme[colors][textSecondary],
+                    )
+                }
+            }
+
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 PermissionStatusCard(
                     granted = notificationAccessGranted,
@@ -297,6 +349,25 @@ fun ScheduleSettingsSheet(
                     stringResource(Res.string.schedule_section_app_consent, policy.dailyAutoCapPerApp),
                     modifier = Modifier.padding(horizontal = 4.dp),
                 )
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Button(
+                        text = stringResource(Res.string.schedule_select_common_apps),
+                        onClick = onSelectCommonApps,
+                        variant = ButtonVariant.Secondary,
+                        size = ButtonSize.Small,
+                        leadingIcon = Lucide.ListChecks,
+                        enabled = policy.captureMode == CaptureMode.Allowlist,
+                    )
+                    Text(
+                        text = stringResource(Res.string.schedule_select_common_apps_hint),
+                        style = Theme[typography][caption],
+                        color = Theme[colors][textTertiary],
+                        modifier = Modifier.padding(horizontal = 2.dp),
+                    )
+                }
                 Surface(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.fillMaxWidth()) {
                         candidates.forEachIndexed { index, app ->

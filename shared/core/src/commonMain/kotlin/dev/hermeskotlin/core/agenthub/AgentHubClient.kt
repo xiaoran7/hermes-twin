@@ -18,14 +18,10 @@ import io.ktor.client.statement.bodyAsChannel
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
-import io.ktor.http.URLBuilder
-import io.ktor.http.URLProtocol
 import io.ktor.http.contentLength
 import io.ktor.http.contentType
 import io.ktor.http.encodeURLPathPart
-import io.ktor.http.encodedPath
 import io.ktor.http.isSuccess
-import io.ktor.http.takeFrom
 import io.ktor.util.date.getTimeMillis
 import io.ktor.utils.io.readRemaining
 import kotlinx.coroutines.CancellationException
@@ -41,7 +37,7 @@ import kotlinx.serialization.json.put
 /** Typed errors raised by [AgentHubClient] without leaking secret headers or tokens. */
 sealed class AgentHubException(message: String, cause: Throwable? = null) : Exception(message, cause) {
     class NotConfigured(
-        message: String = "AgentHub gateway URL and bearer token are required.",
+        message: String = "AgentHub gateway URL and sign-in credentials or bearer token are required.",
     ) : AgentHubException(message)
 
     class InvalidUrl(message: String) : AgentHubException(message)
@@ -52,6 +48,12 @@ sealed class AgentHubException(message: String, cause: Throwable? = null) : Exce
     ) : AgentHubException(message)
 
     class Authentication(val statusCode: Int, message: String) : AgentHubException(message)
+
+    class RateLimited(
+        val statusCode: Int = HttpStatusCode.TooManyRequests.value,
+        val retryAfterSeconds: Long? = null,
+        message: String = "login_rate_limited",
+    ) : AgentHubException(message)
 
     class CloudflareAccessBlocked(
         val statusCode: Int,
@@ -66,198 +68,6 @@ sealed class AgentHubException(message: String, cause: Throwable? = null) : Exce
 }
 
 /**
- * Validated AgentHub gateway endpoint carrying normalized base URL and transport security flag.
- */
-data class ValidatedAgentHubEndpoint(
-    val baseUrl: String,
-    val isHttps: Boolean,
-    val host: String,
-)
-
-/**
- * Validates [rawUrl] and enforces the HTTPS-only credential transport boundary.
- * Plain `http://` is permitted only for loopback, private LAN, and Tailnet addresses
- * (`localhost`, `::1`, `127.0.0.0/8`, `10.0.0.0/8`, `100.64.0.0/10`, `172.16.0.0/12`,
- * `192.168.0.0/16`, `169.254.0.0/16`, IPv6 ULA `fc00::/7`, link-local `fe80::/10`,
- * `.ts.net`, `.local`, `.lan`, `.localhost`, `.internal`).
- */
-fun validateAgentHubEndpoint(rawUrl: String): ValidatedAgentHubEndpoint {
-    val trimmed = rawUrl.trim()
-    if (trimmed.isEmpty()) {
-        throw AgentHubException.InvalidUrl("AgentHub gateway URL is required.")
-    }
-    val schemeSeparator = trimmed.indexOf("://")
-    if (schemeSeparator <= 0) {
-        throw AgentHubException.InvalidUrl("Gateway URL must start with https:// or http://.")
-    }
-    val scheme = trimmed.substring(0, schemeSeparator).lowercase()
-    if (scheme != "http" && scheme != "https") {
-        throw AgentHubException.InvalidUrl("Unsupported URL scheme '$scheme://'. Use https:// or http://.")
-    }
-
-    val afterScheme = trimmed.substring(schemeSeparator + 3)
-    val authorityEnd = afterScheme.indexOfAny(charArrayOf('/', '?', '#')).let { if (it < 0) afterScheme.length else it }
-    val authority = afterScheme.substring(0, authorityEnd)
-    if ('@' in authority) {
-        throw AgentHubException.InvalidUrl("Gateway URL must not contain embedded user credentials.")
-    }
-
-    val builder = try {
-        URLBuilder().takeFrom(trimmed)
-    } catch (e: IllegalArgumentException) {
-        throw AgentHubException.InvalidUrl("Invalid gateway URL: ${e.message ?: "malformed address"}")
-    } catch (e: Exception) {
-        throw AgentHubException.InvalidUrl("Invalid gateway URL: ${e.message ?: e::class.simpleName}")
-    }
-
-    if (builder.user != null || builder.password != null) {
-        throw AgentHubException.InvalidUrl("Gateway URL must not contain embedded user credentials.")
-    }
-
-    val host = builder.host.trim()
-    if (host.isEmpty()) {
-        throw AgentHubException.InvalidUrl("Gateway URL is missing a host name.")
-    }
-
-    val isHttps = builder.protocol == URLProtocol.HTTPS
-    if (!isHttps && !isAllowedPlainHttpHost(host)) {
-        throw AgentHubException.InsecureTransport(trimmed)
-    }
-
-    builder.parameters.clear()
-    builder.fragment = ""
-    builder.encodedPath = builder.encodedPath.trimEnd('/')
-    val normalized = builder.buildString().trimEnd('/')
-    return ValidatedAgentHubEndpoint(baseUrl = normalized, isHttps = isHttps, host = host)
-}
-
-/** True when [host] is on loopback, private LAN, or Tailnet, where plain HTTP credentials are safe. */
-internal fun isAllowedPlainHttpHost(host: String): Boolean {
-    val normalized = host.lowercase().trim('[', ']').trimEnd('.')
-    if (normalized.isEmpty()) return false
-    if (normalized == "localhost") return true
-    if (PLAIN_HTTP_SUFFIXES.any { suffix -> normalized.endsWith(suffix) && normalized.length > suffix.length }) {
-        return true
-    }
-    if (':' in normalized) {
-        val hextets = parseIpv6Hextets(normalized) ?: return false
-        return isAllowedPrivateIpv6(hextets)
-    }
-    val octets = parseStrictIpv4(normalized) ?: return false
-    return isAllowedPrivateIpv4(octets[0], octets[1])
-}
-
-private fun isAllowedPrivateIpv4(a: Int, b: Int): Boolean =
-    a == 127 ||
-        a == 10 ||
-        (a == 100 && b in 64..127) ||
-        (a == 172 && b in 16..31) ||
-        (a == 192 && b == 168) ||
-        (a == 169 && b == 254)
-
-private fun isAllowedPrivateIpv6(h: IntArray): Boolean {
-    // Loopback ::1 (including expanded 0:0:0:0:0:0:0:1)
-    if (h[0] == 0 && h[1] == 0 && h[2] == 0 && h[3] == 0 && h[4] == 0 && h[5] == 0 && h[6] == 0 && h[7] == 1) {
-        return true
-    }
-    // Unique Local Address fc00::/7 (fc00..fdff)
-    if (h[0] in 0xfc00..0xfdff) return true
-    // Link-Local fe80::/10 (fe80..febf)
-    if (h[0] in 0xfe80..0xfebf) return true
-    // IPv4-mapped IPv6 ::ffff:a.b.c.d
-    if (h[0] == 0 && h[1] == 0 && h[2] == 0 && h[3] == 0 && h[4] == 0 && h[5] == 0xffff) {
-        val a = (h[6] ushr 8) and 0xff
-        val b = h[6] and 0xff
-        return isAllowedPrivateIpv4(a, b)
-    }
-    return false
-}
-
-private fun parseStrictIpv4(host: String): IntArray? {
-    val parts = host.split('.')
-    if (parts.size != 4) return null
-    val out = IntArray(4)
-    for (i in 0..3) {
-        val part = parts[i]
-        if (!STRICT_IPV4_OCTET.matches(part)) return null
-        val value = part.toIntOrNull() ?: return null
-        if (value !in 0..255) return null
-        out[i] = value
-    }
-    return out
-}
-
-private fun parseIpv6Hextets(raw: String): IntArray? {
-    val zoneIdx = raw.indexOf('%')
-    val addr = if (zoneIdx >= 0) {
-        val zone = raw.substring(zoneIdx + 1)
-        if (zone.isEmpty() || !IPV6_ZONE_REGEX.matches(zone)) return null
-        raw.substring(0, zoneIdx)
-    } else {
-        raw
-    }
-    if (addr.isEmpty() || ":::" in addr) return null
-
-    val doubleColonIdx = addr.indexOf("::")
-    if (doubleColonIdx >= 0 && addr.indexOf("::", doubleColonIdx + 2) >= 0) {
-        return null
-    }
-
-    val leftTokens = if (doubleColonIdx < 0) {
-        addr.split(':')
-    } else {
-        val leftStr = addr.substring(0, doubleColonIdx)
-        if (leftStr.isEmpty()) emptyList() else leftStr.split(':')
-    }
-    val rightTokens = if (doubleColonIdx < 0) {
-        emptyList()
-    } else {
-        val rightStr = addr.substring(doubleColonIdx + 2)
-        if (rightStr.isEmpty()) emptyList() else rightStr.split(':')
-    }
-
-    val leftVals = parseHextetSequence(leftTokens, allowTrailingIpv4 = doubleColonIdx < 0) ?: return null
-    val rightVals = parseHextetSequence(rightTokens, allowTrailingIpv4 = true) ?: return null
-
-    if (doubleColonIdx < 0) {
-        if (leftVals.size != 8) return null
-        return leftVals.toIntArray()
-    }
-    val totalPresent = leftVals.size + rightVals.size
-    if (totalPresent >= 8) return null
-    val out = IntArray(8)
-    for (i in leftVals.indices) out[i] = leftVals[i]
-    val rightOffset = 8 - rightVals.size
-    for (i in rightVals.indices) out[rightOffset + i] = rightVals[i]
-    return out
-}
-
-private fun parseHextetSequence(tokens: List<String>, allowTrailingIpv4: Boolean): List<Int>? {
-    if (tokens.isEmpty()) return emptyList()
-    val result = ArrayList<Int>(tokens.size + 1)
-    for (i in tokens.indices) {
-        val token = tokens[i]
-        if ('.' in token) {
-            if (!allowTrailingIpv4 || i != tokens.lastIndex) return null
-            val v4 = parseStrictIpv4(token) ?: return null
-            result += (v4[0] shl 8) or v4[1]
-            result += (v4[2] shl 8) or v4[3]
-        } else {
-            if (!IPV6_HEXTET_REGEX.matches(token)) return null
-            val value = token.toIntOrNull(16) ?: return null
-            if (value !in 0..0xffff) return null
-            result += value
-        }
-    }
-    return result
-}
-
-private val PLAIN_HTTP_SUFFIXES = listOf(".ts.net", ".local", ".lan", ".localhost", ".internal")
-private val STRICT_IPV4_OCTET = Regex("^(0|[1-9][0-9]{0,2})$")
-private val IPV6_HEXTET_REGEX = Regex("^[0-9a-f]{1,4}$")
-private val IPV6_ZONE_REGEX = Regex("^[0-9a-zA-Z._%-]+$")
-
-/**
  * Ktor HTTP client for AgentHub Remote v3 APIs (`/v3/remote/...`, aligned with AgentHub v2.8.9).
  * Enforces HTTPS-only credential transport for public hosts, 15s timeouts, bounded response reads,
  * and tolerant JSON decoding.
@@ -266,6 +76,106 @@ class AgentHubClient(
     private val httpClient: HttpClient,
     private val clock: () -> Long = { getTimeMillis() },
 ) {
+    /**
+     * Authenticates with `POST /v1/auth/login` using a strict `{"email","password"}` JSON body
+     * and extracts the `__Host-agent_pulse_session` or `agent_pulse_session` cookie from `Set-Cookie`.
+     * Never attaches previously stored cookies or Bearer tokens.
+     */
+    suspend fun login(
+        baseUrl: String,
+        email: String,
+        password: String,
+        cfAccessClientId: String = "",
+        cfAccessClientSecret: String = "",
+    ): AgentHubLoginResult {
+        val endpoint = validateAgentHubEndpoint(baseUrl)
+        val cleanEmail = email.trim()
+        require(cleanEmail.isNotEmpty()) { "Account email is required." }
+        require(password.isNotEmpty()) { "Account password is required." }
+        val cleanCfId = cfAccessClientId.trim()
+        val cleanCfSecret = cfAccessClientSecret.trim()
+        val payload = buildJsonObject {
+            put("email", cleanEmail)
+            put("password", password)
+        }
+        val response = performRawRequest {
+            httpClient.post("${endpoint.baseUrl}/v1/auth/login") {
+                header(HttpHeaders.Accept, ContentType.Application.Json.toString())
+                if (endpoint.isHttps && cleanCfId.isNotBlank() && cleanCfSecret.isNotBlank()) {
+                    header(CF_ACCESS_CLIENT_ID, cleanCfId)
+                    header(CF_ACCESS_CLIENT_SECRET, cleanCfSecret)
+                }
+                timeout {
+                    connectTimeoutMillis = REQUEST_TIMEOUT_MS
+                    requestTimeoutMillis = REQUEST_TIMEOUT_MS
+                    socketTimeoutMillis = REQUEST_TIMEOUT_MS
+                }
+                contentType(ContentType.Application.Json)
+                setBody(payload)
+            }
+        }
+        verifyLoginSuccess(response)
+        val setCookies = response.headers.getAll(HttpHeaders.SetCookie).orEmpty()
+        val nowMs = clock()
+        val sessionCookie = parseAgentHubSessionCookie(
+            setCookieHeaders = setCookies,
+            allowHostPrefix = endpoint.isHttps,
+            nowEpochMs = nowMs,
+        ) ?: run {
+            if (!endpoint.isHttps && parseAgentHubSessionCookie(setCookies, allowHostPrefix = true, nowEpochMs = nowMs) != null) {
+                throw AgentHubException.InsecureTransport(
+                    url = endpoint.baseUrl,
+                    message = "Refusing to use __Host- session cookie over plain HTTP.",
+                )
+            }
+            throw AgentHubException.InvalidResponse("AgentHub login succeeded without returning a session cookie.")
+        }
+        if (isHostPrefixedSessionCookie(sessionCookie) && !endpoint.isHttps) {
+            throw AgentHubException.InsecureTransport(
+                url = endpoint.baseUrl,
+                message = "Refusing to use __Host- session cookie over plain HTTP.",
+            )
+        }
+        val account = parseOptionalAccountInfo(response, fallbackEmail = cleanEmail)
+        return AgentHubLoginResult(
+            sessionCookie = sessionCookie,
+            email = account.email,
+            displayName = account.displayName,
+        )
+    }
+
+    /** `GET /v1/auth/me` -> authenticated account metadata for the active session. */
+    suspend fun fetchCurrentAccount(config: AgentHubConfig): AgentHubAccountInfo {
+        val (endpoint, cleanConfig) = requireAuthenticatedConfig(config)
+        val response = executeRequest {
+            httpClient.get("${endpoint.baseUrl}/v1/auth/me") {
+                applyAgentHubDefaults(endpoint, cleanConfig)
+            }
+        }
+        return parseOptionalAccountInfo(response, fallbackEmail = cleanConfig.accountEmail)
+    }
+
+    /** Best-effort `POST /v1/auth/logout`; ignores 401 and transport failures so local sign-out always completes. */
+    suspend fun logout(config: AgentHubConfig) {
+        val clean = config.sanitized()
+        if (clean.baseUrl.isBlank()) return
+        val endpoint = runCatching { validateAgentHubEndpoint(clean.baseUrl) }.getOrNull() ?: return
+        val safeCookie = sanitizeAgentHubSessionCookie(clean.sessionCookie)
+            .takeIf { it.isNotEmpty() && (!isHostPrefixedSessionCookie(it) || endpoint.isHttps) }
+            .orEmpty()
+        val effectiveConfig = clean.copy(sessionCookie = safeCookie)
+        if (effectiveConfig.sessionCookie.isBlank() && effectiveConfig.bearerToken.isBlank()) return
+        try {
+            httpClient.post("${endpoint.baseUrl}/v1/auth/logout") {
+                applyAgentHubDefaults(endpoint, effectiveConfig)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Best-effort remote session revocation; local credentials are still cleared by caller.
+        }
+    }
+
     /** `GET /v3/remote/sessions` -> runners + remote sessions snapshot. */
     suspend fun fetchSnapshot(config: AgentHubConfig): AgentHubSnapshot {
         val (endpoint, cleanConfig) = requireAuthenticatedConfig(config)
@@ -490,10 +400,29 @@ class AgentHubClient(
 
     private fun requireAuthenticatedConfig(config: AgentHubConfig): Pair<ValidatedAgentHubEndpoint, AgentHubConfig> {
         val clean = config.sanitized()
-        if (!clean.isConfigured) {
+        if (clean.baseUrl.isBlank()) {
             throw AgentHubException.NotConfigured()
         }
         val endpoint = validateAgentHubEndpoint(clean.baseUrl)
+        if (clean.sessionCookie.isNotBlank()) {
+            val validCookie = sanitizeAgentHubSessionCookie(clean.sessionCookie)
+            if (validCookie.isEmpty()) {
+                throw AgentHubException.Authentication(
+                    statusCode = HttpStatusCode.Unauthorized.value,
+                    message = "Stored AgentHub session cookie is invalid. Please sign in again.",
+                )
+            }
+            if (isHostPrefixedSessionCookie(validCookie) && !endpoint.isHttps) {
+                throw AgentHubException.InsecureTransport(
+                    url = clean.baseUrl,
+                    message = "Refusing to send __Host- session cookie over plain HTTP. Use HTTPS or sign in again.",
+                )
+            }
+            return endpoint to clean.copy(sessionCookie = validCookie)
+        }
+        if (clean.bearerToken.isBlank()) {
+            throw AgentHubException.NotConfigured()
+        }
         return endpoint to clean
     }
 
@@ -501,7 +430,14 @@ class AgentHubClient(
         endpoint: ValidatedAgentHubEndpoint,
         config: AgentHubConfig,
     ) {
-        header(HttpHeaders.Authorization, "Bearer ${config.bearerToken}")
+        val sendCookie = config.sessionCookie.isNotBlank() &&
+            (!isHostPrefixedSessionCookie(config.sessionCookie) || endpoint.isHttps)
+        if (sendCookie) {
+            header(HttpHeaders.Cookie, config.sessionCookie)
+        }
+        if (config.bearerToken.isNotBlank() && !sendCookie) {
+            header(HttpHeaders.Authorization, "Bearer ${config.bearerToken}")
+        }
         header(HttpHeaders.Accept, ContentType.Application.Json.toString())
         // Cloudflare Access tokens are TLS-only: never emit them on plain http:// connections.
         if (endpoint.isHttps && config.hasCloudflareAccess) {
@@ -513,6 +449,65 @@ class AgentHubClient(
             requestTimeoutMillis = REQUEST_TIMEOUT_MS
             socketTimeoutMillis = REQUEST_TIMEOUT_MS
         }
+    }
+
+    private suspend fun verifyLoginSuccess(response: HttpResponse) {
+        val status = response.status
+        if (status.isSuccess()) return
+        val isJson = response.contentType()?.match(ContentType.Application.Json) == true
+        if (
+            isAccessLoginRedirect(status.value, response.headers[HttpHeaders.Location]) ||
+            isCloudflareRefusal(status.value, response.headers[HttpHeaders.Server], isJson)
+        ) {
+            throw AgentHubException.CloudflareAccessBlocked(status.value)
+        }
+        val detail = extractErrorDetail(response)
+        when (status) {
+            HttpStatusCode.Unauthorized -> throw AgentHubException.Authentication(
+                statusCode = status.value,
+                message = detail ?: "invalid_credentials",
+            )
+            HttpStatusCode.TooManyRequests -> throw AgentHubException.RateLimited(
+                statusCode = status.value,
+                retryAfterSeconds = response.headers[HttpHeaders.RetryAfter]?.trim()?.toLongOrNull(),
+                message = detail ?: "login_rate_limited",
+            )
+            HttpStatusCode.Forbidden -> throw AgentHubException.Authentication(
+                statusCode = status.value,
+                message = detail ?: "AgentHub login failed (HTTP 403).",
+            )
+            else -> throw AgentHubException.HttpError(
+                statusCode = status.value,
+                message = detail ?: "AgentHub login returned HTTP ${status.value}.",
+            )
+        }
+    }
+
+    private suspend fun parseOptionalAccountInfo(
+        response: HttpResponse,
+        fallbackEmail: String,
+    ): AgentHubAccountInfo {
+        val raw = try {
+            readBoundedText(response, MAX_ERROR_RESPONSE_BYTES).trim()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            ""
+        }
+        val rootObj = raw.takeIf { it.isNotEmpty() }
+            ?.let { runCatching { HermesJson.parseToJsonElement(it) as? JsonObject }.getOrNull() }
+        val userObj = (rootObj?.get("user") as? JsonObject) ?: rootObj
+        val resolvedEmail = userObj?.let { obj ->
+            listOf("email", "username").firstNotNullOfOrNull { key ->
+                (obj[key] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+            }
+        } ?: fallbackEmail
+        val displayName = userObj?.let { obj ->
+            listOf("display_name", "displayName", "name").firstNotNullOfOrNull { key ->
+                (obj[key] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+            }
+        }
+        return AgentHubAccountInfo(email = resolvedEmail, displayName = displayName)
     }
 
     private suspend fun executeRequest(block: suspend () -> HttpResponse): HttpResponse =
@@ -595,7 +590,13 @@ class AgentHubClient(
     }
 
     private suspend fun extractErrorDetail(response: HttpResponse): String? {
-        val text = runCatching { readBoundedText(response, MAX_ERROR_RESPONSE_BYTES) }.getOrNull()?.trim().orEmpty()
+        val text = try {
+            readBoundedText(response, MAX_ERROR_RESPONSE_BYTES).trim()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            ""
+        }
         if (text.isEmpty()) return null
         val jsonObj = runCatching { HermesJson.parseToJsonElement(text) as? JsonObject }.getOrNull()
         if (jsonObj != null) {

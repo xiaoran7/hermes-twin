@@ -39,6 +39,10 @@ TRUSTED_CONTROL_SURFACES = frozenset({"", "tui", "desktop", "cli", "local"})
 _REDACT_PATTERNS = (
     # Authorization / Bearer / Basic tokens
     (re.compile(r"(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}"), r"\1 [REDACTED]"),
+    # HTTP Cookie / Set-Cookie header values
+    (re.compile(r"(?i)\b(Set-Cookie|Cookie)\s*:\s*[^\r\n]+"), r"\1: [REDACTED]"),
+    # AgentHub session cookies anywhere in text
+    (re.compile(r"(?i)(?<![A-Za-z0-9_-])((?:__Host-)?agent_pulse_session)\s*=\s*[^\s;,&\"'\r\n]+"), r"\1=[REDACTED]"),
     # PEM private keys
     (re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----"),
      "[REDACTED_PRIVATE_KEY]"),
@@ -108,30 +112,41 @@ def is_trusted_surface_name(surface: str) -> bool:
     return str(surface or "").strip().lower() in TRUSTED_CONTROL_SURFACES
 
 
+def trusted_tool_surface(platform: str = "") -> bool:
+    """True only on explicit trusted tool surfaces (empty/tui/desktop/cli/local); fails closed.
+
+    Rejects messaging channels AND ``webhook``, ``msgraph_webhook``, ``api_server``, ``kanban``,
+    ``tool``, and ``gateway`` via ``HERMES_PLATFORM``, ``HERMES_SESSION_PLATFORM``,
+    ``HERMES_SESSION_SOURCE``, and ``session_source()`` without requiring ``tui_gateway`` in
+    ``sys.modules`` (so CLI sessions and unit tests work cleanly).
+    """
+    try:
+        env_platform = os.getenv("HERMES_PLATFORM", "")
+        sess_platform = session_env("HERMES_SESSION_PLATFORM", "")
+        sess_source = session_env("HERMES_SESSION_SOURCE", "")
+        plugin_source = ""
+        try:
+            from hermes_cli.plugin_session import session_source
+            plugin_source = str(session_source() or "")
+        except ImportError:
+            plugin_source = ""
+        except Exception as exc:
+            log.debug("phone-twin: session_source() failed: %s", type(exc).__name__)
+            return False
+        return all(
+            is_trusted_surface_name(ident)
+            for ident in (platform, env_platform, sess_platform, sess_source, plugin_source)
+        )
+    except Exception as exc:
+        log.debug("phone-twin: trusted_tool_surface check failed: %s", type(exc).__name__)
+        return False
+
+
 def trusted_surface(platform: str = "") -> bool:
     """Only the authenticated local/dashboard surface may manage phones; fails closed."""
     if "tui_gateway.server" not in sys.modules and "tui_gateway" not in sys.modules:
         return False
-    try:
-        env_platform = os.getenv("HERMES_PLATFORM", "")
-        sess_platform = session_env("HERMES_SESSION_PLATFORM", "")
-        source = session_env("HERMES_SESSION_SOURCE", "")
-        if not source:
-            try:
-                from hermes_cli.plugin_session import session_source
-                source = str(session_source() or "")
-            except ImportError:
-                source = ""
-            except Exception as exc:
-                log.debug("phone-twin: session_source() failed: %s", type(exc).__name__)
-                return False
-        return all(
-            is_trusted_surface_name(ident)
-            for ident in (platform, env_platform, sess_platform, source)
-        )
-    except Exception as exc:
-        log.debug("phone-twin: trusted_surface check failed: %s", type(exc).__name__)
-        return False
+    return trusted_tool_surface(platform=platform)
 
 
 def turn_connection() -> str:

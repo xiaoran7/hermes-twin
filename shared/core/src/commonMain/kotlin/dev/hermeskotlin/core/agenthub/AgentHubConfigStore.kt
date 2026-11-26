@@ -46,7 +46,7 @@ class AgentHubConfigStore(
             AgentHubConfig()
         } else {
             try {
-                HermesJson.decodeFromString(AgentHubConfig.serializer(), raw).sanitized()
+                sanitizePersistedSession(HermesJson.decodeFromString(AgentHubConfig.serializer(), raw))
             } catch (_: SerializationException) {
                 // Corrupted or incompatible stored JSON falls back to a clean unconfigured state
                 // rather than crashing app startup; user can re-enter credentials in the config sheet.
@@ -61,9 +61,22 @@ class AgentHubConfigStore(
         parsed
     }
 
-    /** Sanitizes and persists [next] synchronously under [ioMutex]. */
-    suspend fun save(next: AgentHubConfig): AgentHubConfig = ioMutex.withLock {
-        val clean = next.sanitized()
+    /**
+     * Sanitizes and persists [next] synchronously under [ioMutex].
+     *
+     * Security invariant: when `baseUrl` origin changes, clears [AgentHubConfig.sessionCookie] and
+     * [AgentHubConfig.accountEmail] unless explicitly replaced by a fresh login for the new server
+     * ([replaceSessionForNewOrigin] = true or a brand-new session cookie value).
+     */
+    suspend fun save(
+        next: AgentHubConfig,
+        replaceSessionForNewOrigin: Boolean = false,
+    ): AgentHubConfig = ioMutex.withLock {
+        val clean = enforceOriginBoundary(
+            previous = _config.value,
+            candidate = next,
+            replaceSessionForNewOrigin = replaceSessionForNewOrigin,
+        )
         locallyModified = true
         _config.value = clean
         _isLoaded.value = true
@@ -75,7 +88,9 @@ class AgentHubConfigStore(
     fun update(transform: (AgentHubConfig) -> AgentHubConfig): AgentHubConfig {
         locallyModified = true
         _isLoaded.value = true
-        val next = _config.updateAndGet { transform(it).sanitized() }
+        val next = _config.updateAndGet { prev ->
+            enforceOriginBoundary(previous = prev, candidate = transform(prev))
+        }
         scope?.launch {
             ioMutex.withLock {
                 // Only write if no newer state superseded this snapshot while waiting for the lock.
@@ -95,8 +110,51 @@ class AgentHubConfigStore(
         store.remove(STORAGE_KEY)
     }
 
+    private fun sanitizePersistedSession(raw: AgentHubConfig): AgentHubConfig {
+        val clean = raw.sanitized()
+        if (clean.sessionCookie.isBlank()) return clean
+        val validCookie = sanitizeAgentHubSessionCookie(clean.sessionCookie)
+        if (validCookie.isEmpty()) {
+            return clean.copy(sessionCookie = "", accountEmail = "")
+        }
+        if (isHostPrefixedSessionCookie(validCookie) && !isHttpsAgentHubUrl(clean.baseUrl)) {
+            return clean.copy(sessionCookie = "", accountEmail = "")
+        }
+        return if (validCookie != clean.sessionCookie) clean.copy(sessionCookie = validCookie) else clean
+    }
+
+    private fun enforceOriginBoundary(
+        previous: AgentHubConfig,
+        candidate: AgentHubConfig,
+        replaceSessionForNewOrigin: Boolean = false,
+    ): AgentHubConfig {
+        val clean = sanitizePersistedSession(candidate)
+        val prevOrigin = agentHubOriginKey(previous.baseUrl)
+        val nextOrigin = agentHubOriginKey(clean.baseUrl)
+        val originChanged = prevOrigin != null && nextOrigin != prevOrigin
+        if (!originChanged) return clean
+
+        if (clean.sessionCookie.isBlank()) {
+            val staleEmailCarriedOver = clean.accountEmail.isNotBlank() &&
+                !replaceSessionForNewOrigin &&
+                clean.accountEmail.equals(previous.accountEmail, ignoreCase = true)
+            return if (staleEmailCarriedOver) clean.copy(accountEmail = "") else clean
+        }
+
+        if (!replaceSessionForNewOrigin && clean.sessionCookie == previous.sessionCookie) {
+            return clean.copy(sessionCookie = "", accountEmail = "")
+        }
+        return clean
+    }
+
     private suspend fun persistLocked(value: AgentHubConfig) {
-        if (!value.isConfigured && !value.hasCloudflareAccess && value.baseUrl.isBlank()) {
+        if (
+            !value.isConfigured &&
+            !value.hasCloudflareAccess &&
+            value.baseUrl.isBlank() &&
+            value.sessionCookie.isBlank() &&
+            value.bearerToken.isBlank()
+        ) {
             store.remove(STORAGE_KEY)
         } else {
             store.put(STORAGE_KEY, HermesJson.encodeToString(AgentHubConfig.serializer(), value))

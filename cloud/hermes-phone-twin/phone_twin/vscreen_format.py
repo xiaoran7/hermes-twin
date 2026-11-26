@@ -15,13 +15,14 @@ MAX_SCREENSHOT_BYTES = 3 * 1024 * 1024
 MAX_B64_CHARS = ((MAX_SCREENSHOT_BYTES + 2) // 3) * 4 + 128
 MAX_SHOT_SESSIONS = 64
 MAX_PASSTHROUGH_CHARS = 8000
-MAX_ELEMENTS = 40
+MAX_ELEMENTS = 60
 MAX_STEPS = 20
 MAX_NOTES = 12
 _SESSION_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
 _DATA_URL_RE = re.compile(r"^data:(image/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$", re.IGNORECASE)
 
 # Recoverable UI outcomes MUST stay non-fatal and preserve their screenshots.
+# Synced with Android ShizukuScreenExecutor.kt, NativeShizukuBridge.kt, and VScreenModels.kt.
 RECOVERABLE_UI_CODES = frozenset({
     "NOT_FOUND",
     "AMBIGUOUS",
@@ -37,12 +38,46 @@ RECOVERABLE_UI_CODES = frozenset({
     "CONTROL_CHANGED",
     "REREAD_REQUIRED",
     "CONFIRM_PENDING",
+    "CONFIRM_REQUIRED",
     "ASK_PENDING",
     "USER_DENIED",
     "USER_STOPPED",
     "ASK_DECLINED",
     "QUEUE_TIMEOUT",
+    "CHECKPOINT",
+    "UNPROVEN",
+    "SCREEN_RESUMED",
+    "APP_IN_USE",
+    "APP_READ_ONLY",
+    "USER_FEEDBACK",
+    "NOT_AT_START",
+    "NO_FRAME",
+    "STALE_SCREEN",
+    "LAUNCH_FAILED",
+    "LAUNCH_NOT_ON_TOP",
+    "INPUT_FAILED",
+    "NO_SHOT",
+    "PHONE_SCREEN_NOT_ARMED",
+    "SHIZUKU_UNAVAILABLE",
+    "SHIZUKU_PERMISSION_DENIED",
+    "VIRTUAL_DISPLAY_FAILED",
+    "VIRTUAL_DISPLAY_INPUT_FAILED",
+    "HANDOFF_UNSUPPORTED",
+    "UNSUPPORTED_ACTION",
+    "DISARMED",
+    "ELEMENT_NOT_FOUND",
+    "APP_NOT_FOUND",
+    "SCREEN_LOCKED",
+    "INVALID_PARAMS",
+    "TIMEOUT",
 })
+
+BENIGN_DISARMED_ACTIONS = frozenset({"stop", "release", "done"})
+
+PHONE_SCREEN_NOT_ARMED_MESSAGE = (
+    "Your paired phone has not enabled Shizuku screen control yet — "
+    "open Phone Control in Hermes Twin, grant Shizuku permission, and tap Arm."
+)
 
 # All 15 fatal auth/scope/server codes that indicate transport or permission misconfiguration.
 FATAL_VSCREEN_CODES = frozenset({
@@ -71,18 +106,80 @@ def _redact_secret(text: str, token: str = "") -> str:
     return cleaned
 
 
+def _clamp_redacted(value: Any, max_chars: int, token: str = "") -> str:
+    """Strip control chars, redact secrets FIRST, and only then clamp to ``max_chars``."""
+    text = "" if value is None else str(value)
+    text = "".join(ch for ch in text if ch.isprintable() or ch in ("\n", "\t")).strip()
+    text = _redact_secret(text, token)
+    if len(text) <= max_chars:
+        return text
+    return text[: max(0, max_chars - 1)].rstrip() + "…"
+
+
 def _transport_error(code: str, message: str, *, session: str = "default", token: str = "") -> str:
-    err_text = _redact_secret(clamp_text(message, 600, redact=False), token)
+    err_text = _clamp_redacted(message, 600, token)
     return json.dumps(
         {
             "ok": False,
             "transport_error": True,
             "code": code,
             "session": session,
-            "error": err_text[:600],
+            "error": err_text,
         },
         ensure_ascii=False,
         separators=(",", ":"),
+    )
+
+
+def _not_armed_response(session: str = "default") -> str:
+    """Recoverable non-fatal guidance when the paired phone has not armed Shizuku screen control yet."""
+    return json.dumps(
+        {
+            "ok": False,
+            "recoverable": True,
+            "code": "PHONE_SCREEN_NOT_ARMED",
+            "session": session,
+            "next": "ask_user",
+            "message": PHONE_SCREEN_NOT_ARMED_MESSAGE,
+        },
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+
+
+def _already_disarmed_response(session: str = "default") -> str:
+    """Benign idempotent outcome for stop/release/done when screen control is already disarmed."""
+    return json.dumps(
+        {
+            "ok": True,
+            "recoverable": False,
+            "code": "OK",
+            "status": "already_disarmed",
+            "session": session,
+            "message": "Phone screen control is already disarmed; nothing to stop.",
+        },
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+
+
+def _is_not_armed_error(err: Optional[str]) -> bool:
+    """True when a bridge refusal/error indicates the routed phone is not armed for screen control."""
+    if not err:
+        return False
+    upper = err.upper()
+    if "PHONE_SCREEN_NOT_ARMED" in upper or "DISARMED" in upper:
+        return True
+    lower = err.lower()
+    return any(
+        phrase in lower
+        for phrase in (
+            "phone screen control is not armed",
+            "screen control is not armed",
+            "has this tool off",
+            "turned this tool off",
+            "no phone offers this tool",
+        )
     )
 
 
@@ -95,7 +192,7 @@ def _sanitize_passthrough(value: Any, *, token: str = "", max_str: int = 600, de
     if depth > 6:
         return "[truncated]"
     if isinstance(value, str):
-        return _redact_secret(clamp_text(value, max_str, redact=False), token)[:max_str]
+        return _clamp_redacted(value, max_str, token)
     if isinstance(value, list):
         return [_sanitize_passthrough(v, token=token, max_str=max_str, depth=depth + 1) for v in value[:50]]
     if isinstance(value, dict):
@@ -132,7 +229,12 @@ def _compact_elements(elements: Any) -> List[dict]:
         for key in ("n", "x", "y", "clickable", "editable", "focused", "checked"):
             if key in item and item[key] is not None:
                 compact[key] = item[key]
-        for key in ("text", "desc", "label", "role", "id"):
+        raw_id = item.get("id")
+        if isinstance(raw_id, int) and not isinstance(raw_id, bool):
+            compact["id"] = raw_id
+        elif isinstance(raw_id, str) and raw_id.strip():
+            compact["id"] = clamp_text(raw_id, 120)
+        for key in ("text", "desc", "label", "role"):
             if isinstance(item.get(key), str) and item[key].strip():
                 compact[key] = clamp_text(item[key], 120)
         if compact:
@@ -144,10 +246,17 @@ def _compact_screen(raw_screen: Any) -> Optional[dict]:
     if not isinstance(raw_screen, dict):
         return None
     out: dict = {}
-    for key in ("app", "activity", "package"):
+    for key, limit in (
+        ("app", 160),
+        ("activity", 160),
+        ("package", 160),
+        ("mode", 64),
+        ("ui_tree_note", 280),
+        ("fallback_reason", 280),
+    ):
         if isinstance(raw_screen.get(key), str) and raw_screen[key].strip():
-            out[key] = clamp_text(raw_screen[key], 160)
-    for key in ("width", "height", "elements_total"):
+            out[key] = clamp_text(raw_screen[key], limit)
+    for key in ("display_id", "width", "height", "elements_total"):
         val = raw_screen.get(key)
         if isinstance(val, int) and not isinstance(val, bool):
             out[key] = val

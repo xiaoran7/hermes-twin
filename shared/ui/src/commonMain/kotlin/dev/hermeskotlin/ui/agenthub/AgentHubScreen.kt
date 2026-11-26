@@ -21,35 +21,21 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.input.TextFieldState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.composables.icons.lucide.ChevronDown
-import com.composables.icons.lucide.ChevronRight
 import com.composables.icons.lucide.Folder
-import com.composables.icons.lucide.Globe
-import com.composables.icons.lucide.KeyRound
-import com.composables.icons.lucide.Lock
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.Monitor
 import com.composables.icons.lucide.MonitorSmartphone
@@ -58,11 +44,9 @@ import com.composables.icons.lucide.RefreshCw
 import com.composables.icons.lucide.Server
 import com.composables.icons.lucide.Settings2
 import com.composables.icons.lucide.ShieldAlert
-import com.composables.icons.lucide.ShieldCheck
 import com.composeunstyled.Text
 import com.composeunstyled.UnstyledIcon
 import com.composeunstyled.theme.Theme
-import dev.hermeskotlin.core.agenthub.AgentHubConnectionTestResult
 import dev.hermeskotlin.core.agenthub.AgentHubProviderFilter
 import dev.hermeskotlin.core.agenthub.AgentHubRunner
 import dev.hermeskotlin.core.agenthub.AgentHubSession
@@ -74,27 +58,22 @@ import dev.hermeskotlin.designsystem.bodySmall
 import dev.hermeskotlin.designsystem.caption
 import dev.hermeskotlin.designsystem.code
 import dev.hermeskotlin.designsystem.colors
-import dev.hermeskotlin.designsystem.components.BottomSheet
 import dev.hermeskotlin.designsystem.components.Button
 import dev.hermeskotlin.designsystem.components.ButtonSize
 import dev.hermeskotlin.designsystem.components.ButtonVariant
 import dev.hermeskotlin.designsystem.components.Chip
 import dev.hermeskotlin.designsystem.components.IconButton
 import dev.hermeskotlin.designsystem.components.SectionLabel
-import dev.hermeskotlin.designsystem.components.SheetHeader
 import dev.hermeskotlin.designsystem.components.Spinner
 import dev.hermeskotlin.designsystem.components.Status
 import dev.hermeskotlin.designsystem.components.StatusDot
-import dev.hermeskotlin.designsystem.components.TextField
 import dev.hermeskotlin.designsystem.components.halo
 import dev.hermeskotlin.designsystem.components.handCursor
-import dev.hermeskotlin.designsystem.label as labelStyle
 import dev.hermeskotlin.designsystem.radii
 import dev.hermeskotlin.designsystem.radiusLarge
 import dev.hermeskotlin.designsystem.radiusMedium
 import dev.hermeskotlin.designsystem.rememberHoverIndication
 import dev.hermeskotlin.designsystem.stroke
-import dev.hermeskotlin.designsystem.strokeStrong
 import dev.hermeskotlin.designsystem.surface
 import dev.hermeskotlin.designsystem.surface2
 import dev.hermeskotlin.designsystem.text as textColor
@@ -158,10 +137,13 @@ fun AgentHubScreen(
             isSendingPrompt = state.isSendingPrompt,
             isInterrupting = state.isInterrupting,
             busyInterventionIds = state.busyInterventionIds,
+            isSessionExpired = state.isSessionExpired,
+            authExpiredReason = state.authExpiredReason,
             errorMessage = errorText,
             statusBanner = bannerText,
             onBack = viewModel::closeSession,
             onRefresh = viewModel::refreshSelectedSession,
+            onReauthenticate = viewModel::openConfigSheetForReauth,
             onSendPrompt = viewModel::sendPrompt,
             onRespondApproval = viewModel::respondApproval,
             onAnswerQuestion = viewModel::answerQuestion,
@@ -169,36 +151,50 @@ fun AgentHubScreen(
             onDismissError = viewModel::dismissError,
             onDismissBanner = viewModel::dismissStatusBanner,
         )
-        return
+    } else {
+        WorkstationsOverview(
+            state = state,
+            errorText = errorText,
+            bannerText = bannerText,
+            onBack = onBack,
+            onRefresh = viewModel::refreshNow,
+            onOpenConfig = viewModel::openConfigSheet,
+            onReauthenticate = viewModel::openConfigSheetForReauth,
+            onSelectProvider = viewModel::selectProvider,
+            onToggleRunner = viewModel::toggleRunnerFilter,
+            onOpenSession = viewModel::openSession,
+            onDismissError = viewModel::dismissError,
+            onDismissBanner = viewModel::dismissStatusBanner,
+        )
     }
-
-    WorkstationsOverview(
-        state = state,
-        errorText = errorText,
-        bannerText = bannerText,
-        onBack = onBack,
-        onRefresh = viewModel::refreshNow,
-        onOpenConfig = viewModel::openConfigSheet,
-        onSelectProvider = viewModel::selectProvider,
-        onToggleRunner = viewModel::toggleRunnerFilter,
-        onOpenSession = viewModel::openSession,
-        onDismissError = viewModel::dismissError,
-        onDismissBanner = viewModel::dismissStatusBanner,
-    )
 
     AgentHubConfigSheet(
         visible = state.showConfigSheet,
-        isAlreadyConfigured = state.isConfigured,
+        isAlreadyConfigured = state.isConfigured || state.isSessionExpired,
+        isSignedInWithCookie = state.isSignedInWithCookie,
+        signedInEmail = state.config.accountEmail,
+        isSessionExpired = state.isSessionExpired,
+        authExpiredReason = state.authExpiredReason,
+        authMode = state.authMode,
         gatewayUrlField = viewModel.gatewayUrlField,
+        emailField = viewModel.emailField,
+        passwordField = viewModel.passwordField,
         bearerTokenField = viewModel.bearerTokenField,
         cfClientIdField = viewModel.cfClientIdField,
         cfClientSecretField = viewModel.cfClientSecretField,
         urlError = state.configUrlError?.text(),
+        loginError = state.loginError?.text(),
+        isSigningIn = state.isSigningIn,
+        isSigningOut = state.isSigningOut,
         isTesting = state.isTestingConnection,
         isSaving = state.isSavingConfig,
+        isDisconnecting = state.isDisconnecting,
         testResult = state.connectionTestResult,
         testErrorMessage = state.connectionTestError?.text(),
+        onSelectAuthMode = viewModel::selectAuthMode,
         onDismiss = viewModel::closeConfigSheet,
+        onSignIn = { viewModel.loginWithPassword() },
+        onSignOut = viewModel::signOut,
         onTest = viewModel::testConfigConnection,
         onSave = viewModel::saveConfigAndConnect,
         onDisconnect = viewModel::clearConfig,
@@ -213,6 +209,7 @@ private fun WorkstationsOverview(
     onBack: () -> Unit,
     onRefresh: () -> Unit,
     onOpenConfig: () -> Unit,
+    onReauthenticate: () -> Unit,
     onSelectProvider: (AgentHubProviderFilter) -> Unit,
     onToggleRunner: (String) -> Unit,
     onOpenSession: (AgentHubSession) -> Unit,
@@ -220,6 +217,7 @@ private fun WorkstationsOverview(
     onDismissBanner: () -> Unit,
 ) {
     val headerSubtitle = when {
+        state.isSessionExpired -> stringResource(Res.string.agenthub_session_expired_title)
         !state.isConfigured -> stringResource(Res.string.agenthub_subtitle_unconfigured)
         state.snapshot.runners.isEmpty() && state.snapshot.sessions.isEmpty() -> state.config.baseUrl
         else -> stringResource(
@@ -244,7 +242,7 @@ private fun WorkstationsOverview(
                 subtitle = headerSubtitle,
                 onBack = onBack,
                 actions = {
-                    if (state.isConfigured) {
+                    if (state.isConfigured && !state.isSessionExpired) {
                         if (state.isRefreshing) {
                             Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
                                 Spinner(Modifier.size(18.dp))
@@ -267,7 +265,13 @@ private fun WorkstationsOverview(
                 },
             )
 
-            if (errorText != null) {
+            if (state.isSessionExpired) {
+                SessionExpiredBanner(
+                    reason = state.authExpiredReason,
+                    onReauthenticate = onReauthenticate,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
+                )
+            } else if (errorText != null) {
                 DetailNoticeStrip(
                     text = errorText,
                     isError = true,
@@ -283,7 +287,7 @@ private fun WorkstationsOverview(
                 )
             }
 
-            if (!state.isConfigured) {
+            if (!state.isConfigured && !state.isSessionExpired) {
                 EmptyState(
                     icon = Lucide.MonitorSmartphone,
                     title = stringResource(Res.string.agenthub_connect_title),
@@ -292,6 +296,24 @@ private fun WorkstationsOverview(
                         Button(
                             text = stringResource(Res.string.agenthub_connect_gateway),
                             onClick = onOpenConfig,
+                            variant = ButtonVariant.Primary,
+                            size = ButtonSize.Large,
+                            leadingIcon = Lucide.PlugZap,
+                        )
+                    },
+                )
+                return@Column
+            }
+
+            if (state.isSessionExpired && !state.isConfigured && state.snapshot.sessions.isEmpty()) {
+                EmptyState(
+                    icon = Lucide.ShieldAlert,
+                    title = stringResource(Res.string.agenthub_session_expired_title),
+                    body = stringResource(Res.string.agenthub_session_expired_body),
+                    action = {
+                        Button(
+                            text = stringResource(Res.string.agenthub_sign_in_again),
+                            onClick = onReauthenticate,
                             variant = ButtonVariant.Primary,
                             size = ButtonSize.Large,
                             leadingIcon = Lucide.PlugZap,
@@ -560,168 +582,6 @@ private fun RemoteSessionCard(
                     color = Theme[colors][warning],
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun AgentHubConfigSheet(
-    visible: Boolean,
-    isAlreadyConfigured: Boolean,
-    gatewayUrlField: TextFieldState,
-    bearerTokenField: TextFieldState,
-    cfClientIdField: TextFieldState,
-    cfClientSecretField: TextFieldState,
-    urlError: String?,
-    isTesting: Boolean,
-    isSaving: Boolean,
-    testResult: AgentHubConnectionTestResult?,
-    testErrorMessage: String?,
-    onDismiss: () -> Unit,
-    onTest: () -> Unit,
-    onSave: () -> Unit,
-    onDisconnect: () -> Unit,
-) {
-    var showCloudflareFields by rememberSaveable(visible) {
-        mutableStateOf(cfClientIdField.text.isNotEmpty() || cfClientSecretField.text.isNotEmpty())
-    }
-
-    BottomSheet(visible = visible, onDismiss = onDismiss) {
-        SheetHeader(
-            title = stringResource(Res.string.agenthub_config_title),
-            subtitle = stringResource(Res.string.agenthub_config_subtitle),
-        )
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 18.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            TextField(
-                state = gatewayUrlField,
-                label = stringResource(Res.string.agenthub_gateway_url_label),
-                placeholder = stringResource(Res.string.agenthub_gateway_url_placeholder),
-                supportingText = stringResource(Res.string.agenthub_gateway_url_support),
-                error = urlError,
-                leadingIcon = Lucide.Globe,
-                clearable = true,
-                keyboardOptions = KeyboardOptions(
-                    keyboardType = KeyboardType.Uri,
-                    imeAction = ImeAction.Next,
-                    autoCorrectEnabled = false,
-                ),
-            )
-            TextField(
-                state = bearerTokenField,
-                label = stringResource(Res.string.agenthub_bearer_token_label),
-                placeholder = stringResource(Res.string.agenthub_bearer_token_placeholder),
-                password = true,
-                leadingIcon = Lucide.KeyRound,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-            )
-
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(Theme[radii][radiusMedium]))
-                    .handCursor()
-                    .clickable { showCloudflareFields = !showCloudflareFields }
-                    .padding(vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                UnstyledIcon(
-                    if (showCloudflareFields) Lucide.ChevronDown else Lucide.ChevronRight,
-                    contentDescription = null,
-                    tint = Theme[colors][textTertiary],
-                    modifier = Modifier.size(16.dp),
-                )
-                Text(
-                    stringResource(Res.string.agenthub_cf_access_header),
-                    style = Theme[typography][labelStyle],
-                    color = Theme[colors][textSecondary],
-                )
-            }
-
-            if (showCloudflareFields) {
-                TextField(
-                    state = cfClientIdField,
-                    label = stringResource(Res.string.agenthub_cf_client_id_label),
-                    placeholder = stringResource(Res.string.agenthub_cf_client_id_placeholder),
-                    leadingIcon = Lucide.ShieldCheck,
-                    clearable = true,
-                    keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
-                )
-                TextField(
-                    state = cfClientSecretField,
-                    label = stringResource(Res.string.agenthub_cf_client_secret_label),
-                    placeholder = stringResource(Res.string.agenthub_cf_client_secret_placeholder),
-                    password = true,
-                    leadingIcon = Lucide.Lock,
-                )
-            }
-
-            if (testResult != null) {
-                val testText = if (testResult.ok) {
-                    stringResource(
-                        Res.string.agenthub_test_ok_summary,
-                        testResult.onlineRunnerCount,
-                        testResult.runnerCount,
-                        testResult.sessionCount,
-                        testResult.latencyMillis,
-                    )
-                } else {
-                    testErrorMessage
-                        ?: testResult.message.ifBlank { stringResource(Res.string.agenthub_err_connection_test_failed) }
-                }
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .border(1.dp, Theme[colors][strokeStrong], RoundedCornerShape(Theme[radii][radiusMedium]))
-                        .background(Theme[colors][surface2], RoundedCornerShape(Theme[radii][radiusMedium]))
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                ) {
-                    StatusDot(
-                        status = if (testResult.ok) Status.Ok else Status.Error,
-                        text = testText,
-                    )
-                }
-            }
-
-            Row(
-                Modifier.fillMaxWidth().padding(top = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Button(
-                    text = stringResource(Res.string.agenthub_test_connection),
-                    onClick = onTest,
-                    variant = ButtonVariant.Outline,
-                    size = ButtonSize.Medium,
-                    loading = isTesting,
-                    enabled = !isSaving,
-                    modifier = Modifier.weight(1f),
-                )
-                Button(
-                    text = stringResource(Res.string.agenthub_save_connect),
-                    onClick = onSave,
-                    variant = ButtonVariant.Primary,
-                    size = ButtonSize.Medium,
-                    loading = isSaving,
-                    enabled = !isTesting,
-                    modifier = Modifier.weight(1.4f),
-                )
-            }
-
-            if (isAlreadyConfigured) {
-                Button(
-                    text = stringResource(Res.string.agenthub_disconnect_gateway),
-                    onClick = onDisconnect,
-                    variant = ButtonVariant.Ghost,
-                    size = ButtonSize.Small,
-                    modifier = Modifier.align(Alignment.CenterHorizontally),
                 )
             }
         }

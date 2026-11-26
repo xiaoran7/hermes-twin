@@ -83,7 +83,12 @@ def register(ctx) -> None:
     schedule_service = ScheduleService(store, ntfy=ntfy_cfg)
     agenthub_client = AgentHubClient(AgentHubConfig.from_env_and_ctx(ctx))
 
-    register_phone_tools(ctx, phones)
+    register_phone_tools(
+        ctx,
+        phones,
+        vscreen_ready=lambda: vscreen_runner.is_armed,
+        agenthub_ready=lambda: agenthub_client.config.configured,
+    )
     register_vscreen_tools(ctx, vscreen_runner)
     register_schedule_tools(ctx, schedule_service)
     register_agenthub_tools(ctx, agenthub_client)
