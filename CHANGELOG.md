@@ -2,6 +2,12 @@
 
 All notable changes to **Hermes Twin** are documented in this file.
 
+## [0.1.7] - 2026-11-27
+
+### Fixed
+- Let a pending Android foreground service start finish before releasing it when phone control is quickly disarmed.
+- Prefer quiet boundaries when splitting long recordings for the configured Hermes transcription backend. Resume a failed request from the last acknowledged segment while the app stays open.
+
 ## [0.1.6] - 2026-11-27
 
 ### Added

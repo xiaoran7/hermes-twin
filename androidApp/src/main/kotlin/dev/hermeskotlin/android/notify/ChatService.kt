@@ -38,23 +38,46 @@ class ChatService : Service() {
             ),
             ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
         )
+        if (wanted) {
+            foregroundOwner = this
+        } else {
+            stopSelf(startId)
+        }
         return START_NOT_STICKY
+    }
+
+    override fun onDestroy() {
+        if (foregroundOwner === this) foregroundOwner = null
+        super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     companion object {
+        // ChatNotifier and Service callbacks share the main thread. A pending start must enter
+        // the foreground once even if disarming arrived first, or Android can kill the process.
+        private var wanted = false
+        private var foregroundOwner: ChatService? = null
+
         /** Returns false when Android refused to start it. */
         fun start(context: Context): Boolean = try {
+            wanted = true
             ContextCompat.startForegroundService(context, Intent(context, ChatService::class.java))
             true
         } catch (e: Exception) {
             // Starting from the background is refused (e.g. a turn another client began while we
             // were away); the turn still runs, just without keeping the socket alive.
             Log.w("ChatService", "Couldn't start the foreground service", e)
+            wanted = false
             false
         }
 
-        fun stop(context: Context) = context.stopService(Intent(context, ChatService::class.java))
+        fun stop(context: Context) {
+            wanted = false
+            if (foregroundOwner != null) {
+                foregroundOwner = null
+                context.stopService(Intent(context, ChatService::class.java))
+            }
+        }
     }
 }

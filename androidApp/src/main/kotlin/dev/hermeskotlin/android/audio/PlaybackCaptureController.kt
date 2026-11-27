@@ -5,6 +5,7 @@ import android.content.Intent
 import android.util.Log
 import androidx.core.content.ContextCompat
 import dev.hermeskotlin.core.gateway.GatewayRepository
+import dev.hermeskotlin.core.gateway.GatewayUrl
 import dev.hermeskotlin.core.network.ApiResult
 import dev.hermeskotlin.core.profiles.ProfileStore
 import dev.hermeskotlin.core.voice.AudioApi
@@ -52,6 +53,7 @@ internal class PlaybackCaptureController(
     val state = _state.asStateFlow()
     private val _transcript = MutableStateFlow<TranscriptState?>(null)
     val transcript = _transcript.asStateFlow()
+    private var checkpoint: TranscriptCheckpoint? = null
 
     init {
         scope.launch(Dispatchers.IO) {
@@ -81,7 +83,12 @@ internal class PlaybackCaptureController(
 
     fun stop() {
         val id = state.value.requestId ?: return
-        context.startService(PlaybackCaptureService.stopIntent(context, id))
+        try {
+            context.startService(PlaybackCaptureService.stopIntent(context, id))
+        } catch (error: RuntimeException) {
+            Log.w(TAG, "Could not send playback capture stop", error)
+            notice(CaptureIssue.CaptureFailed)
+        }
     }
 
     fun notice(issue: CaptureIssue) = _state.update { it.copy(issue = issue) }
@@ -109,11 +116,16 @@ internal class PlaybackCaptureController(
                     return@launch
                 }
                 val profile = profiles.get(gateway)
-                val text = StringBuilder()
+                val saved = checkpoint?.takeIf {
+                    it.recordingId == recording.id && it.gateway == gateway && it.profile == profile
+                } ?: TranscriptCheckpoint(recording.id, gateway, profile)
+                checkpoint = saved
+                val text = saved.text
                 RandomAccessFile(recording.file, "r").use { input ->
-                    input.seek(WAV_HEADER_SIZE)
+                    input.seek(saved.nextByte)
+                    _transcript.value = initial.copy(processedSeconds = elapsedSeconds(saved.nextByte))
                     while (true) {
-                        val start = (input.filePointer - WAV_HEADER_SIZE) / PCM_BYTES_PER_SECOND
+                        val start = elapsedSeconds(input.filePointer)
                         val chunk = input.readPlaybackChunk() ?: break
                         when (val result = audio.transcribe(gateway, chunk, "audio/wav", profile)) {
                             is ApiResult.Success -> if (result.value.isNotBlank()) {
@@ -126,13 +138,19 @@ internal class PlaybackCaptureController(
                                     .append(result.value)
                             }
                             else -> {
-                                _transcript.value = initial.copy(busy = false, issue = TranscriptIssue.GatewayFailed)
+                                _transcript.value = initial.copy(
+                                    busy = false,
+                                    processedSeconds = elapsedSeconds(saved.nextByte),
+                                    issue = TranscriptIssue.GatewayFailed,
+                                )
                                 return@launch
                             }
                         }
-                        _transcript.value = initial.copy(processedSeconds = (input.filePointer - WAV_HEADER_SIZE) / PCM_BYTES_PER_SECOND)
+                        saved.nextByte = input.filePointer
+                        _transcript.value = initial.copy(processedSeconds = elapsedSeconds(saved.nextByte))
                     }
                 }
+                checkpoint = null
                 _transcript.value = if (text.isNotEmpty()) initial.copy(busy = false, text = text.toString())
                 else initial.copy(busy = false, issue = TranscriptIssue.NoSpeech)
             } catch (error: CancellationException) {
@@ -143,6 +161,16 @@ internal class PlaybackCaptureController(
             }
         }
     }
+
+    private fun elapsedSeconds(position: Long) = (position - WAV_HEADER_SIZE) / PCM_BYTES_PER_SECOND
+
+    private data class TranscriptCheckpoint(
+        val recordingId: String,
+        val gateway: GatewayUrl,
+        val profile: String?,
+        var nextByte: Long = WAV_HEADER_SIZE,
+        val text: StringBuilder = StringBuilder(),
+    )
 
     companion object {
         private const val TAG = "PlaybackCapture"

@@ -120,11 +120,36 @@ internal const val PCM_BYTES_PER_SECOND = PCM_SAMPLE_RATE * 2
 internal const val WAV_HEADER_SIZE = 44L
 internal const val MAX_WAV_DATA = 0xffff_ffdaL
 
-/** Reads one bounded WAV from a larger recording; every PCM byte belongs to exactly one request. */
+/** Reads one bounded WAV, preferring a quiet cut near the end when there is more audio. */
 internal fun RandomAccessFile.readPlaybackChunk(): ByteArray? {
-    val count = (length() - filePointer).coerceIn(0, PCM_BYTES_PER_SECOND * 24L).toInt()
+    val start = filePointer
+    val remaining = length() - start
+    val count = remaining.coerceIn(0, PCM_BYTES_PER_SECOND * 24L).toInt()
     if (count == 0) return null
     val pcm = ByteArray(count)
     readFully(pcm)
-    return wav(pcm, PCM_SAMPLE_RATE)
+    val end = if (remaining > count) quietCut(pcm) else count
+    if (end < count) seek(start + end)
+    return wav(if (end == count) pcm else pcm.copyOf(end), PCM_SAMPLE_RATE)
+}
+
+/** Find the last 320 ms pause in the last four seconds, using 20 ms windows. */
+private fun quietCut(pcm: ByteArray): Int {
+    val window = PCM_BYTES_PER_SECOND / 50
+    val silence = window * 16
+    val searchStart = pcm.size - PCM_BYTES_PER_SECOND * 4
+    var quietBytes = 0
+    for (start in pcm.size - window downTo searchStart step window) {
+        var sumSquares = 0L
+        for (offset in start until start + window step 2) {
+            val sample = ((pcm[offset].toInt() and 0xff) or (pcm[offset + 1].toInt() shl 8)).toShort().toLong()
+            sumSquares += sample * sample
+        }
+        quietBytes = if (sumSquares <= 120L * 120 * (window / 2)) quietBytes + window else 0
+        if (quietBytes >= silence) {
+            // A pause extending through the normal boundary needs no adjustment.
+            return if (start + quietBytes == pcm.size) pcm.size else start + quietBytes / 2
+        }
+    }
+    return pcm.size
 }

@@ -69,4 +69,26 @@ class PlaybackRecordingStoreTest {
             assertNull(input.readPlaybackChunk())
         }
     }
+
+    @Test
+    fun prefersAPauseAndSendsEverySampleAcrossTheCut() {
+        val store = PlaybackRecordingStore(directory.root)
+        val samples = ShortArray(PCM_SAMPLE_RATE / 5) { 1200 }
+        val silence = ShortArray(samples.size)
+        store.begin("com.example.player").apply {
+            repeat(110) { append(samples, samples.size) }
+            repeat(3) { append(silence, silence.size) }
+            repeat(12) { append(samples, samples.size) }
+            finish(interrupted = false)
+        }
+        val recording = store.list().single()
+        RandomAccessFile(recording.file, "r").use { input ->
+            input.seek(WAV_HEADER_SIZE)
+            val first = input.readPlaybackChunk()!!.drop(WAV_HEADER_SIZE.toInt()).toByteArray()
+            val remaining = input.readPlaybackChunk()!!.drop(WAV_HEADER_SIZE.toInt()).toByteArray()
+            assertTrue(first.size in PCM_BYTES_PER_SECOND * 22 until PCM_BYTES_PER_SECOND * 23)
+            assertTrue(recording.file.readBytes().drop(WAV_HEADER_SIZE.toInt()).toByteArray().contentEquals(first + remaining))
+            assertNull(input.readPlaybackChunk())
+        }
+    }
 }
