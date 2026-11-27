@@ -65,7 +65,7 @@ internal class ShizukuDisplayOps(
 
     /**
      * Launches [component] onto the managed [VirtualDisplay] with `-W --activity-multiple-task --display <id>`
-     * and checks focused app/window identity on that display. Releases resources on failure or cancellation.
+     * and checks the resumed activity on that display. Releases resources on failure or cancellation.
      */
     suspend fun launchOnVirtualDisplay(
         packageName: String,
@@ -303,7 +303,7 @@ internal class ShizukuDisplayOps(
             delay(VD_PLACEMENT_VERIFY_MS)
             if (displayId > 0 && virtualDisplay.currentDisplayId() != displayId) return "virtual_display_removed"
             val dumpsys = manager.exec(
-                argv = listOf("dumpsys", "window", "displays"),
+                argv = listOf("dumpsys", "activity", "activities", packageName),
                 timeoutMs = DUMPSYS_TIMEOUT_MS,
                 idempotent = true,
             )
@@ -339,27 +339,29 @@ internal class ShizukuDisplayOps(
         private const val CLIPBOARD_RESTORE_DELAY_MS = 250L
         private const val KEYCODE_PASTE = 279
         private val DISPLAY_HEADER = Regex("""^\s*Display(?:\s*#|\s*:\s*mDisplayId=)(\d+)\b""")
-        private val FOCUSED_COMPONENT = Regex("""^\s*m(?:CurrentFocus|FocusedApp)=.*?\s([A-Za-z0-9_.]+)/""")
+        private val RESUMED_COMPONENT = Regex(
+            """^\s*(?:topResumedActivity=|Resumed:\s*|mResumedActivity[:=]\s*)ActivityRecord\{.*?\s([A-Za-z0-9_.]+)/""",
+        )
 
-        /** A cached app name, an unfocused task or a blank frame cannot prove placement. */
+        /** The resumed activity belongs to a display section. Ignore the process-wide ResumedActivity summary. */
         internal fun displayPlacementError(output: String, targetId: Int, packageName: String): String? {
             var displayId: Int? = null
-            var focusedOnMain = false
+            var resumedOnMain = false
             for (line in output.lineSequence()) {
                 val header = DISPLAY_HEADER.find(line)
                 if (header != null) {
                     displayId = header.groupValues[1].toIntOrNull()
                     continue
                 }
-                val focusedPackage = FOCUSED_COMPONENT.find(line)?.groupValues?.get(1)
-                if (focusedPackage == packageName) {
+                val resumedPackage = RESUMED_COMPONENT.find(line)?.groupValues?.get(1)
+                if (resumedPackage == packageName) {
                     if (displayId == targetId) return null
-                    if (displayId == 0) focusedOnMain = true
+                    if (displayId == 0) resumedOnMain = true
                 }
             }
             return when {
                 targetId == 0 -> "main_display_placement_unverified"
-                focusedOnMain -> "app_bounced_to_main_display"
+                resumedOnMain -> "app_bounced_to_main_display"
                 else -> "virtual_display_placement_unverified"
             }
         }

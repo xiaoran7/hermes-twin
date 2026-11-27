@@ -6,7 +6,7 @@ All notable changes to **Hermes Twin** are documented in this file.
 
 ### Fixed
 - Keep the Hermes gateway connection in the Android foreground service while phone screen control is armed, including when no chat is open and Notifications anywhere is off. The service notification includes a screen-control stop action.
-- Verify native virtual-display launches against the focused package on the requested display. If placement fails or the display disappears, return a recoverable result. Use Main Screen or an explicit handoff to open the app on the physical screen.
+- Verify native virtual-display launches against the resumed activity on the requested display, even when window focus stays on the main screen. If placement fails or the display disappears, return a recoverable result. Use Main Screen or an explicit handoff to open the app on the physical screen.
 - Preserve the virtual display's pixel dimensions in screenshots so image coordinates match input coordinates. Drop the previous launch's cached frame and briefly wait if the display has yet to return one.
 
 ## [0.1.4] - 2026-11-26
