@@ -1,6 +1,9 @@
 package dev.hermeskotlin.android.notify
 
 import android.os.Build
+import dev.hermeskotlin.android.audio.PlaybackCaptureController
+import dev.hermeskotlin.android.audio.PlaybackCapturePanel
+import dev.hermeskotlin.android.audio.PlaybackRecordingStore
 import dev.hermeskotlin.android.phone.AndroidPhoneTools
 import dev.hermeskotlin.android.phone.ChatTargets
 import dev.hermeskotlin.android.phone.Geofences
@@ -32,6 +35,8 @@ import dev.hermeskotlin.core.phone.CallSessionHost
 import dev.hermeskotlin.core.voice.ReadAloudKeepAlive
 import dev.hermeskotlin.core.voice.VoiceKeepAlive
 import dev.hermeskotlin.ui.calls.PhoneCallModel
+import dev.hermeskotlin.ui.phonecontrol.PlaybackCaptureContent
+import java.io.File
 import org.koin.android.ext.koin.androidApplication
 import org.koin.android.ext.koin.androidContext
 import org.koin.core.module.dsl.viewModelOf
@@ -40,6 +45,9 @@ import org.koin.dsl.module
 
 val notifyModule = module {
     single { AppVisibility(androidApplication()) }
+    single { PlaybackRecordingStore(File(androidContext().noBackupFilesDir, "playback-recordings")) }
+    single { PlaybackCaptureController(androidContext(), get(), get(), get(), get(), get()) }
+    single<PlaybackCaptureContent> { PlaybackCapturePanel(get(), get()) }
     single {
         val koin = getKoin()
         // A voice chat or a call already on has you: a question there is asked on it, and

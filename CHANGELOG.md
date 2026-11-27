@@ -2,6 +2,12 @@
 
 All notable changes to **Hermes Twin** are documented in this file.
 
+## [0.1.6] - 2026-11-27
+
+### Added
+- Record a selected app's playback on the main screen with Android's consent dialog and a separate foreground service. Recordings continue locally during network interruptions and stop from the app, notification, or system capture control.
+- Preserve complete and interrupted recordings as local WAV files. Phone Control supports playback, WAV export, and explicit transcription through the selected Hermes gateway. Transcripts can be brought into a chat draft.
+
 ## [0.1.5] - 2026-11-27
 
 ### Fixed

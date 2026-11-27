@@ -59,8 +59,15 @@ import dev.hermeskotlin.ui.sessions.SubpageHeader
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.stringResource
+import org.koin.compose.currentKoinScope
 import org.koin.compose.viewmodel.koinViewModel
 import kotlin.time.Clock
+
+/** Android supplies its system-authorized playback capture controls here. */
+interface PlaybackCaptureContent {
+    @Composable
+    fun Content()
+}
 
 /**
  * Settings / Sidebar → Phone Control screen for managing built-in Shizuku SDK screen automation
@@ -80,6 +87,8 @@ fun PhoneControlScreen(
     val lastGuardError by viewModel.lastGuardError.collectAsStateWithLifecycle()
     val lastProof by viewModel.lastProof.collectAsStateWithLifecycle()
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val koinScope = currentKoinScope()
+    val playbackCapture = remember(koinScope) { koinScope.getOrNull<PlaybackCaptureContent>() }
 
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
@@ -120,6 +129,7 @@ fun PhoneControlScreen(
             }
         },
         onEventTargetConfiguredChange = viewModel::setEventTargetConfigured,
+        playbackCapture = { playbackCapture?.Content() },
     )
 }
 
@@ -151,6 +161,7 @@ internal fun PhoneControlView(
     onCopyPackage: () -> Unit,
     onEventTargetConfiguredChange: (Boolean) -> Unit,
     nowMillis: Long = Clock.System.now().toEpochMilliseconds(),
+    playbackCapture: @Composable () -> Unit = {},
 ) {
     Box(
         Modifier
@@ -195,6 +206,8 @@ internal fun PhoneControlView(
                         isError = !errorText.isNullOrBlank(),
                     )
                 }
+
+                playbackCapture()
 
                 BackendModeSelectorCard(
                     selected = config.backendMode,

@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools" tools:ignore="MissingTranslation">
+    <string name="playback_capture_title">Record app audio</string>
+    <string name="playback_capture_help">Choose the app, start recording, then play the audio in that app.</string>
+    <string name="playback_capture_choose">Choose app</string>
+    <string name="playback_capture_start">Start recording</string>
+    <string name="playback_capture_stop">Stop recording</string>
+    <string name="playback_capture_starting">Waiting for Android to start recording…</string>
+    <string name="playback_capture_saving">Saving recording…</string>
+    <string name="playback_capture_loading">Loading recordings…</string>
+    <string name="playback_capture_recording">Recording %1$s · %2$s</string>
+    <string name="playback_capture_notification">Recording the selected app. Tap Stop recording to save.</string>
+    <string name="playback_capture_open_app">Open selected app</string>
+    <string name="playback_capture_library">Choose a recording</string>
+    <string name="playback_capture_recording_summary">%1$s · %2$s · %3$s</string>
+    <string name="playback_capture_interrupted">Interrupted. The recorded portion was saved.</string>
+    <string name="playback_capture_silent">This recording contains silence. Check whether the app was playing and allows audio capture.</string>
+    <string name="playback_capture_play">Play recording</string>
+    <string name="playback_capture_stop_play">Stop playback</string>
+    <string name="playback_capture_export">Export WAV</string>
+    <string name="playback_capture_transcribe">Transcribe with Hermes</string>
+    <string name="playback_capture_transcribing">Transcribing… %1$s / %2$s</string>
+    <string name="playback_capture_chat">Open in Hermes chat</string>
+    <string name="playback_capture_chat_draft">Help me analyze this transcript from %1$s.\n\n%2$s</string>
+    <string name="playback_capture_older_android">App audio recording requires Android 10 or later.</string>
+    <string name="playback_capture_permission_denied">Android did not grant permission to capture app audio.</string>
+    <string name="playback_capture_failed">Could not capture or open audio. Try again after checking the app and permissions.</string>
+    <string name="playback_capture_save_failed">Could not finish saving. The draft will be recovered the next time Hermes Twin opens.</string>
+    <string name="playback_capture_export_failed">Could not export the recording. The recording is still on this phone.</string>
+    <string name="playback_capture_no_gateway">Connect to Hermes before transcribing.</string>
+    <string name="playback_capture_transcribe_failed">Transcription stopped. The recording is still on this phone, ready to retry.</string>
+    <string name="playback_capture_no_speech">The transcription service could not find speech in the recording.</string>
+</resources>

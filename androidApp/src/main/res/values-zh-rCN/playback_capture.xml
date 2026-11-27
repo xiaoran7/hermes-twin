@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools" tools:ignore="MissingTranslation">
+    <string name="playback_capture_title">主屏录音</string>
+    <string name="playback_capture_help">选好 App，等录音开始后，再到该 App 播放听力。</string>
+    <string name="playback_capture_choose">选择要录制的 App</string>
+    <string name="playback_capture_start">开始录音</string>
+    <string name="playback_capture_stop">停止录音</string>
+    <string name="playback_capture_starting">正在启动录音…</string>
+    <string name="playback_capture_saving">正在保存录音…</string>
+    <string name="playback_capture_loading">正在读取录音…</string>
+    <string name="playback_capture_recording">正在录制 %1$s · %2$s</string>
+    <string name="playback_capture_notification">正在采集所选 App 的播放音频。点“停止录音”保存。</string>
+    <string name="playback_capture_open_app">打开所选 App</string>
+    <string name="playback_capture_library">选择录音</string>
+    <string name="playback_capture_recording_summary">%1$s · %2$s · %3$s</string>
+    <string name="playback_capture_interrupted">录音已中断，已保存录到的部分。</string>
+    <string name="playback_capture_silent">只录到了静音。请检查 App 是否在播放，以及是否允许采集。</string>
+    <string name="playback_capture_play">播放录音</string>
+    <string name="playback_capture_stop_play">停止播放</string>
+    <string name="playback_capture_export">导出 WAV</string>
+    <string name="playback_capture_transcribe">用 Hermes 转写</string>
+    <string name="playback_capture_transcribing">正在转写… %1$s / %2$s</string>
+    <string name="playback_capture_chat">带入 Hermes 对话</string>
+    <string name="playback_capture_chat_draft">帮我分析这段来自 %1$s 的听力文字稿。\n\n%2$s</string>
+    <string name="playback_capture_older_android">主屏录音需要 Android 10 或更高版本。</string>
+    <string name="playback_capture_permission_denied">系统未授予播放音频采集权限。</string>
+    <string name="playback_capture_failed">音频操作未完成，请检查所选 App 和系统权限后重试。</string>
+    <string name="playback_capture_save_failed">暂时无法保存，草稿会在下次打开 Hermes Twin 时尝试恢复。</string>
+    <string name="playback_capture_export_failed">导出失败，录音仍保存在这台手机。</string>
+    <string name="playback_capture_no_gateway">请连接 Hermes 后再转写。</string>
+    <string name="playback_capture_transcribe_failed">转写中断。录音仍保存在这台手机，可以重试。</string>
+    <string name="playback_capture_no_speech">转写服务未识别出语音。</string>
+</resources>

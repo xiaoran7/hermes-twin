@@ -41,6 +41,8 @@ Hermes Twin 将云端 [NousResearch/hermes-agent](https://github.com/NousResearc
 
 ## 本地构建与验收命令
 
+Android 10+ 可在“后台控屏 → 主屏录音”中选择播放器。系统授权后，等界面显示正在录音，再打开所选 App 播放整段内容。从 Hermes Twin 或通知栏停止，保存到本机后可播放、导出 WAV 或发起转写。采集按应用 UID 过滤，录音独立于网关连接。若系统撤销授权，已写入的录音以中断状态保存。播放器屏蔽采集时可能只录到静音。
+
 ```powershell
 # 1. 代码行数红线检查
 python scripts/check-line-limits.py

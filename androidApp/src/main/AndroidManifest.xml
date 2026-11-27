@@ -23,6 +23,7 @@
         tools:ignore="BatteryLife" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <!-- A voice chat goes on with the screen off, like a call (VoiceCallService). -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <!-- A reply read aloud goes on with the screen off, like music (ReadAloudService). -->
@@ -364,6 +365,11 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
             android:value="Keeps the user's self-hosted agent gateway connection available during turns, notifications and explicitly approved background phone control." />
         </service>
+
+        <service
+            android:name=".audio.PlaybackCaptureService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
 
         <receiver
             android:name=".notify.NotificationActionReceiver"
