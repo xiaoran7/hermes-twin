@@ -110,6 +110,7 @@ def transcribe(
                 break
             except HTTPError as error:
                 if error.code in RETRYABLE_HTTP_CODES and attempt < retries:
+                    error.close()
                     if retry_delay > 0:
                         time.sleep(retry_delay * (attempt + 1))
                     continue
@@ -147,7 +148,9 @@ def main(argv: list[str] | None = None) -> int:
             timeout=args.timeout,
         )
     except HTTPError as error:
-        print(f"Deepgram returned HTTP {error.code}", file=sys.stderr)
+        code = error.code
+        error.close()
+        print(f"Deepgram returned HTTP {code}", file=sys.stderr)
         return 1
     except (URLError, TimeoutError):
         print("Deepgram request failed or timed out", file=sys.stderr)

@@ -1,8 +1,13 @@
 package dev.hermeskotlin.ui.schedule
 
 import dev.hermeskotlin.core.schedule.CaptureMode
+import dev.hermeskotlin.core.schedule.NoOpScheduleCloudTransport
 import dev.hermeskotlin.core.schedule.NotificationTriageEngine
+import dev.hermeskotlin.core.schedule.ScheduleCalendarMath
+import dev.hermeskotlin.core.schedule.ScheduleDrainSummary
+import dev.hermeskotlin.core.schedule.ScheduleEvent
 import dev.hermeskotlin.core.schedule.ScheduleRepository
+import dev.hermeskotlin.core.schedule.ScheduleSpoolDrainer
 import dev.hermeskotlin.core.storage.InMemoryKeyValueStore
 import dev.hermeskotlin.core.storage.KeyValueStore
 import dev.hermeskotlin.ui.inbox.Words
@@ -139,5 +144,85 @@ class ScheduleViewModelTest {
         assertTrue(policy.autoEventPackages.isEmpty())
         assertFalse(policy.cloudTriageEnabled)
         assertNull(vm.uiState.value.settingsNoticeMessage)
+    }
+
+    @Test
+    fun syncNowSurfacesCloudFailureBannerHonestlyAndRefreshesClock() = runTest(dispatcher) {
+        var now = ScheduleCalendarMath.toEpochMs(2026, 11, 27, 23, 50, tzOffsetMinutes = 480)
+        val repo = ScheduleRepository(InMemoryKeyValueStore(), clock = { now })
+        repo.updatePolicy { it.copy(cloudTriageEnabled = true) }
+
+        // 1. Direct NoOpScheduleSpoolDrainer + offline NoOpScheduleCloudTransport -> must report sync_failed, not false success.
+        val vmOffline = ScheduleViewModel(
+            repository = repo,
+            triageEngine = NotificationTriageEngine(repo, NoOpScheduleCloudTransport, clock = { now }),
+            nowMillis = { now },
+            tzOffsetProvider = { 480 },
+        )
+        now += 15 * ScheduleCalendarMath.MILLIS_PER_MINUTE // Crosses midnight to 2026-11-28 00:05
+        vmOffline.syncNow()
+
+        assertEquals(now, vmOffline.uiState.value.nowEpochMs, "syncNow must refresh nowEpochMs")
+        val failedBanner = assertIs<Words.Of>(vmOffline.uiState.value.bannerMessage)
+        assertEquals(Res.string.schedule_banner_sync_failed, failedBanner.res)
+
+        // 2. Spool drainer reporting failed cloud sync also surfaces schedule_banner_sync_failed.
+        val failingDrainer = object : ScheduleSpoolDrainer {
+            override suspend fun drainNow(triggerCloudSync: Boolean?, tzOffsetMinutes: Int): Int = 2
+            override suspend fun drainAndSyncNow(
+                triggerCloudSync: Boolean?,
+                tzOffsetMinutes: Int,
+            ): ScheduleDrainSummary = ScheduleDrainSummary(
+                drainedFiles = 2,
+                cloudSyncAttempted = true,
+                cloudSyncSucceeded = false,
+                cloudSyncError = "gateway timeout",
+            )
+        }
+        val vmDrainer = ScheduleViewModel(
+            repository = repo,
+            triageEngine = NotificationTriageEngine(repo, NoOpScheduleCloudTransport, clock = { now }),
+            spoolDrainer = failingDrainer,
+            nowMillis = { now },
+            tzOffsetProvider = { 480 },
+        )
+        vmDrainer.syncNow()
+        val drainerBanner = assertIs<Words.Of>(vmDrainer.uiState.value.bannerMessage)
+        assertEquals(Res.string.schedule_banner_sync_failed, drainerBanner.res)
+        assertEquals(listOf("gateway timeout"), drainerBanner.args)
+    }
+
+    @Test
+    fun activeEventsKeepsOngoingCrossMidnightEventUntilEndEpochMsPassesCutoff() = runTest(dispatcher) {
+        val tz = 480
+        var now = ScheduleCalendarMath.toEpochMs(2026, 11, 27, 23, 30, tzOffsetMinutes = tz)
+        val repo = ScheduleRepository(InMemoryKeyValueStore(), clock = { now })
+        val overnight = ScheduleEvent(
+            id = "evt-overnight",
+            title = "跨午夜航班",
+            startEpochMs = ScheduleCalendarMath.toEpochMs(2026, 11, 27, 23, 0, tzOffsetMinutes = tz),
+            endEpochMs = ScheduleCalendarMath.toEpochMs(2026, 11, 28, 1, 30, tzOffsetMinutes = tz),
+        )
+        val finishedYesterday = ScheduleEvent(
+            id = "evt-yesterday",
+            title = "昨日会议",
+            startEpochMs = ScheduleCalendarMath.toEpochMs(2026, 11, 27, 15, 0, tzOffsetMinutes = tz),
+            endEpochMs = ScheduleCalendarMath.toEpochMs(2026, 11, 27, 16, 0, tzOffsetMinutes = tz),
+        )
+        repo.upsertEvent(overnight, nowEpochMs = now)
+        repo.upsertEvent(finishedYesterday, nowEpochMs = now)
+
+        val vm = ScheduleViewModel(
+            repository = repo,
+            triageEngine = NotificationTriageEngine(repo, clock = { now }),
+            nowMillis = { now },
+            tzOffsetProvider = { tz },
+        )
+        assertEquals(listOf("evt-yesterday", "evt-overnight"), vm.uiState.value.activeEvents.map { it.id })
+
+        // Roll past midnight to 2026-11-28 00:15 -> overnight event (ends 01:30 today) MUST stay visible!
+        now = ScheduleCalendarMath.toEpochMs(2026, 11, 28, 0, 15, tzOffsetMinutes = tz)
+        vm.refreshClock()
+        assertEquals(listOf("evt-overnight"), vm.uiState.value.activeEvents.map { it.id })
     }
 }

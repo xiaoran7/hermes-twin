@@ -21,7 +21,7 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from . import push
-from .hermes_compat import clamp_text, on_messaging_platform
+from .hermes_compat import clamp_text, on_messaging_platform, trusted_or_cron_surface, wrap_no_cache_check
 from .phone_bridge import Phones
 from .store import DEVICE_ID_RE, Store
 
@@ -179,17 +179,46 @@ def validate_proposal(args: dict, now_ts: int) -> dict:
     }
 
 
+def _aligned_interval(
+    start_dt: datetime,
+    end_dt: Optional[datetime],
+    ref_tz: Any,
+) -> Tuple[float, float]:
+    """Align a datetime interval with ``ref_tz`` when naive, applying +1800s only if ``end_dt`` was omitted."""
+    tz = start_dt.tzinfo or ref_tz or timezone.utc
+    s_aligned = start_dt if start_dt.tzinfo is not None else start_dt.replace(tzinfo=tz)
+    s_ep = s_aligned.timestamp()
+    if end_dt is None:
+        return s_ep, s_ep + 1800.0
+    e_tz = end_dt.tzinfo or s_aligned.tzinfo or timezone.utc
+    e_aligned = end_dt if end_dt.tzinfo is not None else end_dt.replace(tzinfo=e_tz)
+    return s_ep, max(s_ep, e_aligned.timestamp())
+
+
+def _bound_proposals(proposals: List[dict], max_items: int = MAX_PROPOSALS) -> List[dict]:
+    """Prune oldest terminal proposals before evicting ``pending_confirmation`` items at ``max_items``."""
+    if len(proposals) <= max_items:
+        return proposals
+    excess = len(proposals) - max_items
+    kept: List[dict] = []
+    for item in proposals:
+        if excess > 0 and item.get("status") in ALLOWED_DECISIONS:
+            excess -= 1
+            continue
+        kept.append(item)
+    return kept[-max_items:] if len(kept) > max_items else kept
+
+
 def _detect_conflicts(proposals: List[dict], snapshot_events: List[dict]) -> List[dict]:
     """Find time overlaps between pending proposals and upcoming calendar events (per device)."""
-    parsed_events: List[Tuple[dict, float, float]] = []
+    parsed_events: List[Tuple[dict, datetime, Optional[datetime]]] = []
     for ev in snapshot_events:
         try:
             _, s_dt = _parse_iso(ev.get("start_iso") or ev.get("start"), "start")
             raw_end = ev.get("end_iso") or ev.get("end")
-            e_dt = _parse_iso(raw_end, "end")[1] if raw_end else s_dt
-            s_ep = _comparable_epoch(s_dt)
-            e_ep = max(s_ep + 1800.0, _comparable_epoch(e_dt))
-            parsed_events.append((ev, s_ep, e_ep))
+            has_end = raw_end is not None and bool(str(raw_end).strip())
+            e_dt = _parse_iso(raw_end, "end")[1] if has_end else None
+            parsed_events.append((ev, s_dt, e_dt))
         except ValueError:
             continue
 
@@ -199,19 +228,23 @@ def _detect_conflicts(proposals: List[dict], snapshot_events: List[dict]) -> Lis
             continue
         try:
             _, p_start = _parse_iso(prop.get("start_iso"), "start_iso")
-            p_end = _parse_iso(prop.get("end_iso"), "end_iso")[1] if prop.get("end_iso") else p_start
-            ps = _comparable_epoch(p_start)
-            pe = max(ps + 1800.0, _comparable_epoch(p_end))
+            raw_p_end = prop.get("end_iso")
+            has_p_end = raw_p_end is not None and bool(str(raw_p_end).strip())
+            p_end = _parse_iso(raw_p_end, "end_iso")[1] if has_p_end else None
         except ValueError:
             continue
         p_dev = prop.get("device_id")
-        for ev, es, ee in parsed_events:
+        for ev, e_start, e_end in parsed_events:
             e_dev = ev.get("device_id")
             if p_dev and e_dev and p_dev != e_dev:
                 continue
             if ev.get("event_id") and ev.get("event_id") == prop.get("original_event_id"):
                 continue
-            if ps < ee and es < pe:
+            shared_tz = p_start.tzinfo or e_start.tzinfo or (p_end.tzinfo if p_end else None) or (e_end.tzinfo if e_end else None)
+            ps, pe = _aligned_interval(p_start, p_end, shared_tz)
+            es, ee = _aligned_interval(e_start, e_end, shared_tz)
+            overlaps = (ps < ee and es < pe) if (pe > ps and ee > es) else (es <= ps < ee or ps <= es < pe or ps == es)
+            if overlaps:
                 conflicts.append({
                     "proposal_id": prop["proposal_id"],
                     "proposal_title": prop["title"],
@@ -328,8 +361,7 @@ class ScheduleService:
                     self.store.save_captures(captures)
             proposals = self.store.load_proposals()
             proposals.append(proposal)
-            if len(proposals) > MAX_PROPOSALS:
-                proposals = proposals[-MAX_PROPOSALS:]
+            proposals = _bound_proposals(proposals, MAX_PROPOSALS)
             self.store.save_proposals(proposals)
 
         pushed = False
@@ -573,10 +605,18 @@ SCHEDULE_SCHEMAS = {
 def register_schedule_tools(ctx, service: ScheduleService) -> None:
     """Register the 3 Solum-style notification triage & schedule planning tools."""
 
+    def _allowed_surface() -> bool:
+        return trusted_or_cron_surface() and not on_messaging_platform()
+
     def _guard() -> Optional[str]:
-        if on_messaging_platform():
-            return json.dumps({"error": "Schedule and notification triage tools are unavailable on messaging platforms."})
+        if not _allowed_surface():
+            return json.dumps(
+                {"ok": False, "error": "Schedule and notification triage tools are unavailable on untrusted or messaging platforms."},
+                ensure_ascii=False,
+            )
         return None
+
+    check = wrap_no_cache_check(_allowed_surface)
 
     def handle_triage(args: dict, **_kwargs) -> str:
         if blocked := _guard():
@@ -613,6 +653,6 @@ def register_schedule_tools(ctx, service: ScheduleService) -> None:
             ensure_ascii=False,
         )
 
-    ctx.register_tool(name="phone_notifications_triage", toolset=TOOLSET, schema=SCHEDULE_SCHEMAS["phone_notifications_triage"], handler=handle_triage, emoji="📥")
-    ctx.register_tool(name="phone_schedule_propose", toolset=TOOLSET, schema=SCHEDULE_SCHEMAS["phone_schedule_propose"], handler=handle_propose, emoji="🗓️")
-    ctx.register_tool(name="phone_schedule_list", toolset=TOOLSET, schema=SCHEDULE_SCHEMAS["phone_schedule_list"], handler=handle_list, emoji="📋")
+    ctx.register_tool(name="phone_notifications_triage", toolset=TOOLSET, schema=SCHEDULE_SCHEMAS["phone_notifications_triage"], handler=handle_triage, check_fn=check, emoji="📥")
+    ctx.register_tool(name="phone_schedule_propose", toolset=TOOLSET, schema=SCHEDULE_SCHEMAS["phone_schedule_propose"], handler=handle_propose, check_fn=check, emoji="🗓️")
+    ctx.register_tool(name="phone_schedule_list", toolset=TOOLSET, schema=SCHEDULE_SCHEMAS["phone_schedule_list"], handler=handle_list, check_fn=check, emoji="📋")

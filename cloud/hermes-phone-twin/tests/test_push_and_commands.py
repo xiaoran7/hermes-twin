@@ -43,7 +43,10 @@ def test_registration_fields_are_validated(bad):
         Device.parse(data)
 
 
-def test_self_hosted_ntfy_override_and_auth_scoping(tmp_path):
+def test_self_hosted_ntfy_override_and_auth_scoping(tmp_path, monkeypatch):
+    import ipaddress
+
+    monkeypatch.setattr(push, "_resolve_host_ips", lambda _h, _p: [ipaddress.ip_address("1.1.1.1")])
     store = Store(tmp_path)
     data, enc = make_phone(server="https://ntfy.sh")
     device = Device.parse(data)

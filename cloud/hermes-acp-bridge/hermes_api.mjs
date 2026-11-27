@@ -408,13 +408,13 @@ function sortableOrderValue(row) {
   return null;
 }
 
-function rowsLookChronologicallyAscending(rows) {
+function rowsLookChronologicallyDescending(rows) {
   if (rows.length < 2) {
     return false;
   }
   const first = sortableOrderValue(rows[0]);
   const last = sortableOrderValue(rows[rows.length - 1]);
-  return first !== null && last !== null && first < last;
+  return first !== null && last !== null && first > last;
 }
 
 export class HermesApiClient {
@@ -433,7 +433,7 @@ export class HermesApiClient {
       min: 1024,
       max: MAX_RESPONSE_BYTES,
     });
-    this.defaultCwd = nonEmptyString(options.defaultCwd) ?? process.cwd();
+    this.defaultCwd = nonEmptyString(options.defaultCwd) ?? ".";
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch;
   }
 
@@ -592,6 +592,7 @@ export class HermesApiClient {
         limit: boundedLimit,
         offset: boundedOffset,
         order: normalizedOrder,
+        include_compacted: "1",
       },
     });
     const rawRows = Array.isArray(data?.data)
@@ -605,10 +606,14 @@ export class HermesApiClient {
 
     if (normalizedOrder === "latest") {
       const responseOrder = nonEmptyString(data?.pagination?.order)?.toLowerCase();
-      if (responseOrder === "oldest") {
+      if (responseOrder === "oldest" || responseOrder === "asc" || responseOrder === "ascending") {
         return boundedRows;
       }
-      if (responseOrder === "latest" || !rowsLookChronologicallyAscending(boundedRows)) {
+      if (
+        responseOrder === "desc" ||
+        responseOrder === "descending" ||
+        rowsLookChronologicallyDescending(boundedRows)
+      ) {
         return boundedRows.slice().reverse();
       }
     }
@@ -648,7 +653,7 @@ export function createHermesApiClient(env = process.env, overrides = {}) {
     dashboardUrl: overrides.dashboardUrl ?? env.HERMES_DASHBOARD_URL ?? "",
     apiKey: overrides.apiKey ?? env.HERMES_API_KEY ?? env.API_SERVER_KEY ?? "",
     timeoutMs: overrides.timeoutMs ?? env.HERMES_API_TIMEOUT_MS ?? DEFAULT_API_TIMEOUT_MS,
-    defaultCwd: overrides.defaultCwd ?? env.HERMES_DEFAULT_CWD ?? process.cwd(),
+    defaultCwd: overrides.defaultCwd ?? env.HERMES_DEFAULT_CWD ?? ".",
     fetchImpl: overrides.fetchImpl,
   });
 }

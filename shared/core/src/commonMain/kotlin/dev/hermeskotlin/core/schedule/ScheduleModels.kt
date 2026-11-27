@@ -140,6 +140,7 @@ data class ScheduleEvent(
     val sourceCaptureId: String? = null,
     val notes: String = "",
     val cancelled: Boolean = false,
+    val localOnly: Boolean = false,
 )
 
 /**
@@ -163,9 +164,33 @@ data class ScheduleProposal(
     val decisionSyncedToCloud: Boolean = true,
 )
 
+/** Summary of a spool drain + optional cloud sync cycle surfaced to UI callers. */
+data class ScheduleDrainSummary(
+    val drainedFiles: Int,
+    val cloudSyncAttempted: Boolean = false,
+    val cloudSyncSucceeded: Boolean = true,
+    val cloudSyncError: String? = null,
+)
+
 /** Platform bridge draining OS notification disk spool files into [ScheduleRepository]. */
 interface ScheduleSpoolDrainer {
     suspend fun drainNow(triggerCloudSync: Boolean? = null, tzOffsetMinutes: Int): Int
+
+    suspend fun drainAndSyncNow(
+        triggerCloudSync: Boolean? = null,
+        tzOffsetMinutes: Int,
+    ): ScheduleDrainSummary {
+        val count = drainNow(triggerCloudSync = triggerCloudSync, tzOffsetMinutes = tzOffsetMinutes)
+        return if (count < 0) {
+            ScheduleDrainSummary(
+                drainedFiles = 0,
+                cloudSyncAttempted = true,
+                cloudSyncSucceeded = false,
+            )
+        } else {
+            ScheduleDrainSummary(drainedFiles = count)
+        }
+    }
 }
 
 /** No-op spool drainer for tests and non-Android targets. */

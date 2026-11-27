@@ -61,12 +61,18 @@ data class ScheduleUiState(
 ) {
     val activeEvents: List<ScheduleEvent>
         get() {
-            val todayEpochDay = ScheduleCalendarMath.toCivil(nowEpochMs, tzOffsetMinutes).epochDay
+            val today = ScheduleCalendarMath.toCivil(nowEpochMs, tzOffsetMinutes)
+            val cutoff = ScheduleCalendarMath.toEpochMs(
+                year = today.year,
+                month = today.month,
+                day = today.day,
+                hour = 0,
+                minute = 0,
+                second = 0,
+                tzOffsetMinutes = tzOffsetMinutes,
+            )
             return schedule.events
-                .filter {
-                    !it.cancelled &&
-                        ScheduleCalendarMath.toCivil(it.startEpochMs, tzOffsetMinutes).epochDay >= todayEpochDay
-                }
+                .filter { !it.cancelled && (it.endEpochMs ?: it.startEpochMs) >= cutoff }
                 .sortedBy { it.startEpochMs }
         }
 
@@ -122,8 +128,25 @@ class ScheduleViewModel(
         }
     }
 
+    /** Refreshes [ScheduleUiState.nowEpochMs] and timezone offset when visible or crossing midnight. */
+    fun refreshClock() {
+        val now = nowMillis()
+        val tz = tzOffsetProvider(now)
+        _uiState.update { cur ->
+            if (cur.nowEpochMs == now && cur.tzOffsetMinutes == tz) cur
+            else cur.copy(nowEpochMs = now, tzOffsetMinutes = tz)
+        }
+    }
+
     fun selectTab(tab: ScheduleTab) {
-        _uiState.update { it.copy(selectedTab = tab) }
+        val now = nowMillis()
+        _uiState.update {
+            it.copy(
+                selectedTab = tab,
+                nowEpochMs = now,
+                tzOffsetMinutes = tzOffsetProvider(now),
+            )
+        }
     }
 
     fun selectLedgerFilter(filter: LedgerFilter) {
@@ -197,19 +220,26 @@ class ScheduleViewModel(
     fun syncNow() {
         if (_uiState.value.syncing) return
         viewModelScope.launch {
-            _uiState.update { it.copy(syncing = true) }
+            val startNow = nowMillis()
+            val startTz = tzOffsetProvider(startNow)
+            _uiState.update {
+                it.copy(
+                    syncing = true,
+                    nowEpochMs = startNow,
+                    tzOffsetMinutes = startTz,
+                )
+            }
             try {
-                val now = nowMillis()
-                val tz = tzOffsetProvider(now)
                 val message = if (spoolDrainer === NoOpScheduleSpoolDrainer) {
-                    val local = triageEngine.processLocalQueue(nowEpochMs = now, tzOffsetMinutes = tz)
-                    val cloud = triageEngine.syncWithCloud(nowEpochMs = now, tzOffsetMinutes = tz)
+                    val local = triageEngine.processLocalQueue(nowEpochMs = startNow, tzOffsetMinutes = startTz)
+                    val cloud = triageEngine.syncWithCloud(nowEpochMs = startNow, tzOffsetMinutes = startTz)
                     when {
                         cloud.skippedBecauseDisabled -> words(
                             Res.string.schedule_banner_sync_local_only,
                             local.eventsCreated,
                             local.needsReview,
                         )
+                        !cloud.ok -> syncFailedBanner(cloud.error)
                         else -> words(
                             Res.string.schedule_banner_sync_cloud,
                             local.eventsCreated,
@@ -221,30 +251,53 @@ class ScheduleViewModel(
                     val before = repository.load()
                     val beforeEvents = before.events.count { !it.cancelled }
                     val beforePending = before.proposals.count { it.state == ProposalState.Pending }
-                    val drained = spoolDrainer.drainNow(triggerCloudSync = null, tzOffsetMinutes = tz)
+                    val summary = spoolDrainer.drainAndSyncNow(triggerCloudSync = null, tzOffsetMinutes = startTz)
                     val after = repository.state.value
                     val createdEvents = (after.events.count { !it.cancelled } - beforeEvents).coerceAtLeast(0)
                     val newPending = (after.proposals.count { it.state == ProposalState.Pending } - beforePending).coerceAtLeast(0)
-                    if (!after.policy.cloudTriageEnabled) {
-                        words(Res.string.schedule_banner_drain_local_only, drained, createdEvents)
-                    } else {
-                        words(Res.string.schedule_banner_drain_cloud, drained, createdEvents, newPending)
+                    when {
+                        !after.policy.cloudTriageEnabled ->
+                            words(Res.string.schedule_banner_drain_local_only, summary.drainedFiles, createdEvents)
+                        summary.cloudSyncAttempted && !summary.cloudSyncSucceeded ->
+                            syncFailedBanner(summary.cloudSyncError)
+                        else ->
+                            words(Res.string.schedule_banner_drain_cloud, summary.drainedFiles, createdEvents, newPending)
                     }
                 }
-                _uiState.update { it.copy(syncing = false, bannerMessage = message) }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                val detail: Any = e.message?.takeIf { it.isNotBlank() }
-                    ?: words(Res.string.schedule_banner_check_gateway)
+                val doneNow = nowMillis()
                 _uiState.update {
                     it.copy(
                         syncing = false,
-                        bannerMessage = words(Res.string.schedule_banner_sync_failed, detail),
+                        bannerMessage = message,
+                        nowEpochMs = doneNow,
+                        tzOffsetMinutes = tzOffsetProvider(doneNow),
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val doneNow = nowMillis()
+                _uiState.update {
+                    it.copy(
+                        syncing = false,
+                        bannerMessage = syncFailedBanner(e.message),
+                        nowEpochMs = doneNow,
+                        tzOffsetMinutes = tzOffsetProvider(doneNow),
                     )
                 }
             }
         }
+    }
+
+    private fun syncFailedBanner(rawReason: String?): Words {
+        val detail: Any = rawReason
+            ?.takeIf {
+                it.isNotBlank() &&
+                    it != "no cloud transport" &&
+                    it != "schedule transport unavailable"
+            }
+            ?: words(Res.string.schedule_banner_check_gateway)
+        return words(Res.string.schedule_banner_sync_failed, detail)
     }
 
     fun setCaptureMode(mode: CaptureMode) {

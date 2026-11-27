@@ -163,7 +163,15 @@ internal class PlaybackCapturePanel(
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
-                CapturePhase.Starting -> Detail(stringResource(R.string.playback_capture_starting))
+                CapturePhase.Starting -> {
+                    Detail(stringResource(R.string.playback_capture_starting))
+                    Button(
+                        text = stringResource(R.string.playback_capture_stop),
+                        onClick = controller::stop,
+                        variant = ButtonVariant.Secondary,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
                 CapturePhase.Recording -> {
                     val target = state.packageName.orEmpty()
                     val signalHint = stringResource(

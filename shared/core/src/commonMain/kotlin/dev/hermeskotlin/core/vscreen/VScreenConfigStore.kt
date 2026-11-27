@@ -7,6 +7,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -45,6 +46,16 @@ class VScreenConfigStore(
     /** Loads the persisted config once under [lock], always forcing session-only `armed = false`. */
     suspend fun load(): VScreenConfig = lock.withLock {
         ensureLoadedLocked()
+    }
+
+    /** Immediately flips in-memory `armed = false` without waiting for encrypted disk I/O. */
+    fun disarmImmediate(): VScreenConfig {
+        var next = _config.value.copy(armed = false)
+        _config.update {
+            next = it.copy(armed = false)
+            next
+        }
+        return next
     }
 
     /** Atomically loads persisted state first, then transforms and persists [VScreenConfig]. */

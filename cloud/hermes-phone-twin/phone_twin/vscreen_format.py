@@ -360,6 +360,8 @@ def build_act_argv(args: dict) -> Tuple[Optional[List[str]], Optional[str]]:
     if action == "act":
         argv = ["act"]
         steps = str(args.get("steps") or "").strip()
+        if steps.startswith("-"):
+            return None, "steps must not start with '-'"
         if steps:
             argv.append(steps)
         if args.get("fast") is True:
@@ -384,6 +386,8 @@ def build_act_argv(args: dict) -> Tuple[Optional[List[str]], Optional[str]]:
         return [action], None
     if action == "stop":
         target = str(args.get("target") or "").strip()
+        if target.startswith("-"):
+            return None, "target must not start with '-'"
         return (["stop", target] if target else ["stop"]), None
     if action == "ask":
         prompt = str(args.get("prompt") or "").strip()
@@ -392,10 +396,15 @@ def build_act_argv(args: dict) -> Tuple[Optional[List[str]], Optional[str]]:
         return ["ask", prompt], None
     if action == "keep_off":
         target = str(args.get("target") or "all").strip()
+        if target.startswith("-"):
+            return None, "target must not start with '-'"
         return ["keep", "off", target], None
     if action == "sound":
         target = str(args.get("target") or "list").strip()
-        return ["sound", *target.split()[:3]], None
+        tokens = target.split()[:3]
+        if not tokens or any(tok.startswith("-") for tok in tokens):
+            return None, "target must not start with '-'"
+        return ["sound", *tokens], None
     return None, f"unsupported action: {action}"
 
 

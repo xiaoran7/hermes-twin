@@ -35,6 +35,7 @@ class AgentHubViewModel(
     private val _state = MutableStateFlow(AgentHubUiState())
     val state: StateFlow<AgentHubUiState> = _state.asStateFlow()
 
+    private var isScreenActive = false
     private var snapshotPollJob: Job? = null
     private var sessionPollJob: Job? = null
     private var manualRefreshJob: Job? = null
@@ -47,12 +48,14 @@ class AgentHubViewModel(
         repository = repository,
         state = _state,
         scope = viewModelScope,
-        onStopPolling = ::stopPolling,
+        onStopPolling = ::pausePollingJobs,
         onCancelManualRefreshes = ::cancelManualRefreshes,
         onCloseSession = ::closeSession,
         onRefreshAndStartPolling = {
-            refreshNow()
-            startPolling()
+            if (isScreenActive) {
+                refreshNow()
+                startPolling()
+            }
         },
     )
 
@@ -82,12 +85,15 @@ class AgentHubViewModel(
         viewModelScope.launch {
             repository.isSessionExpired.collect { expired ->
                 if (expired) {
-                    stopPolling()
+                    pausePollingJobs()
+                    sessionDetailJob?.cancel()
+                    sessionDetailJob = null
                     lastReportedSnapshotError = null
                     _state.update {
                         it.copy(
                             isSessionExpired = true,
                             authExpiredReason = repository.authExpiredReason.value,
+                            isLoadingTranscript = false,
                             errorMessage = null,
                         )
                     }
@@ -141,20 +147,31 @@ class AgentHubViewModel(
         }
     }
 
+    /** Marks the Workstations screen active (foreground) and starts single-flight polling. */
+    fun onScreenStarted() {
+        isScreenActive = true
+        startPolling()
+    }
+
     /** Starts single-flight 25s session polling while the Workstations screen is started/foreground. */
     fun startPolling() {
-        if (_state.value.isSessionExpired || repository.isSessionExpired.value) return
+        if (!isScreenActive || _state.value.isSessionExpired || repository.isSessionExpired.value) return
         if (snapshotPollJob?.isActive != true) {
             snapshotPollJob = repository.startSnapshotPolling(viewModelScope)
         }
         val active = _state.value.selectedSession
         if (active != null && sessionPollJob?.isActive != true) {
-            startSessionEventPolling(active.runnerId, active.hubSessionId)
+            startSessionPolling(active.runnerId, active.hubSessionId)
         }
     }
 
-    /** Pauses background polling and cancels in-flight manual refreshes. */
+    /** Marks the screen stopped and pauses background polling and in-flight manual refreshes. */
     fun stopPolling() {
+        isScreenActive = false
+        pausePollingJobs()
+    }
+
+    private fun pausePollingJobs() {
         snapshotPollJob?.cancel()
         snapshotPollJob = null
         sessionPollJob?.cancel()
@@ -219,7 +236,7 @@ class AgentHubViewModel(
                 selectedSessionKey = targetKey,
                 selectedSessionDetail = session,
                 transcript = AgentHubTranscriptState(),
-                isLoadingTranscript = true,
+                isLoadingTranscript = isScreenActive && !it.isSessionExpired && !repository.isSessionExpired.value,
                 isSendingPrompt = false,
                 isInterrupting = false,
                 busyInterventionIds = emptySet(),
@@ -252,7 +269,7 @@ class AgentHubViewModel(
                     }
                 }
         }
-        startSessionEventPolling(session.runnerId, session.hubSessionId)
+        startSessionPolling(session.runnerId, session.hubSessionId)
     }
 
     fun closeSession() {
@@ -523,9 +540,9 @@ class AgentHubViewModel(
         super.onCleared()
     }
 
-    private fun startSessionEventPolling(runnerId: String, hubId: String) {
+    private fun startSessionPolling(runnerId: String, hubId: String) {
         sessionPollJob?.cancel()
-        if (_state.value.isSessionExpired || repository.isSessionExpired.value) return
+        if (!isScreenActive || _state.value.isSessionExpired || repository.isSessionExpired.value) return
         val targetKey = "$runnerId/$hubId"
         sessionPollJob = viewModelScope.launch {
             while (currentCoroutineContext().isActive) {

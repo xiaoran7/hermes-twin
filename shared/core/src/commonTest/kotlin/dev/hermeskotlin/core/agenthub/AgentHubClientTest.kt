@@ -21,7 +21,6 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.long
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -142,14 +141,14 @@ class AgentHubClientTest {
         assertEquals(2, snapshot.runners.size)
         val laptop = snapshot.runners[0]
         assertEquals("portable-pc", laptop.hostName)
-        assertEquals(17L, laptop.hostGeneration)
+        assertEquals("17", laptop.hostGeneration)
         assertTrue(laptop.online)
         assertEquals(1, laptop.pendingApprovals.size)
         assertEquals("apr-hello-9", laptop.pendingApprovals.single().requestId)
         assertEquals(1, laptop.pendingQuestions.size)
         assertEquals("q-hello-2", laptop.pendingQuestions.single().requestId)
         assertEquals("workstation-01", snapshot.runners[1].hostName)
-        assertEquals(3L, snapshot.runners[1].hostGeneration)
+        assertEquals("3", snapshot.runners[1].hostGeneration)
         assertFalse(snapshot.runners[1].online)
 
         assertEquals(2, snapshot.sessions.size)
@@ -157,14 +156,14 @@ class AgentHubClientTest {
         assertEquals("r-laptop", s1.runnerId)
         assertEquals("sess-01", s1.hubSessionId)
         assertEquals("d:/ClaudeSpace/Project/hermes-twin", s1.workspaceDisplay)
-        assertEquals(17L, s1.hostGeneration)
+        assertEquals("17", s1.hostGeneration)
         assertEquals(true, s1.controlConnected)
         assertTrue(s1.hasPendingApproval)
         assertEquals("apr-hello-9", s1.pendingApproval?.requestId)
         assertEquals("./gradlew test", s1.pendingApproval?.command)
 
         val s2 = snapshot.sessions[1]
-        assertEquals(19L, s2.hostGeneration)
+        assertEquals("19", s2.hostGeneration)
         assertEquals(false, s2.controlConnected)
         assertEquals("q-hello-2", s2.pendingApproval?.requestId)
         assertEquals("question", s2.pendingApproval?.kind)
@@ -188,7 +187,7 @@ class AgentHubClientTest {
                             "workspace_path": "/srv/work",
                             "execution_state": "running",
                             "control_connected": true,
-                            "host_generation": 11
+                            "host_generation": "  gen-550e8400-e29b-41d4-a716-446655440000  "
                           }
                         }
                         """.trimIndent(),
@@ -205,7 +204,7 @@ class AgentHubClientTest {
         assertEquals("cloud-node-01", detail.runnerId)
         assertEquals("hub-42", detail.hubSessionId)
         assertEquals("/srv/work", detail.workspaceDisplay)
-        assertEquals(11L, detail.hostGeneration)
+        assertEquals("gen-550e8400-e29b-41d4-a716-446655440000", detail.hostGeneration)
         assertEquals(true, detail.controlConnected)
         assertTrue(detail.isRunning)
     }
@@ -316,11 +315,11 @@ class AgentHubClientTest {
             ),
         )
 
-        client.sendPrompt(httpsConfig, "runner 1", "h-9", "Ship the fix", clientCmdId = "cmd-p", hostGeneration = 7L)
-        client.respondApproval(httpsConfig, "runner 1", "h-9", requestId = "apr-1", decision = "approve", clientCmdId = "cmd-a", hostGeneration = 7L)
-        client.respondApproval(httpsConfig, "runner 1", "h-9", requestId = "apr-2", decision = "deny", clientCmdId = "cmd-d", hostGeneration = 7L)
-        client.answerQuestion(httpsConfig, "runner 1", "h-9", requestId = "q-3", answer = "sandbox", clientCmdId = "cmd-q", hostGeneration = 7L)
-        client.interruptTurn(httpsConfig, "runner 1", "h-9", clientCmdId = "cmd-i", hostGeneration = 7L)
+        client.sendPrompt(httpsConfig, "runner 1", "h-9", "Ship the fix", clientCmdId = "cmd-p", hostGeneration = "gen-7")
+        client.respondApproval(httpsConfig, "runner 1", "h-9", requestId = "apr-1", decision = "approve", clientCmdId = "cmd-a", hostGeneration = "gen-7")
+        client.respondApproval(httpsConfig, "runner 1", "h-9", requestId = "apr-2", decision = "deny", clientCmdId = "cmd-d", hostGeneration = "gen-7")
+        client.answerQuestion(httpsConfig, "runner 1", "h-9", requestId = "q-3", answer = "sandbox", clientCmdId = "cmd-q", hostGeneration = "gen-7")
+        client.interruptTurn(httpsConfig, "runner 1", "h-9", clientCmdId = "cmd-i", hostGeneration = "gen-7")
 
         assertEquals(5, requests.size)
         for ((reqPath, _) in requests) {
@@ -330,7 +329,8 @@ class AgentHubClientTest {
         val promptEnv = HermesJson.parseToJsonElement(requests[0].second).jsonObject
         assertEquals("cmd-p", promptEnv["client_cmd_id"]?.jsonPrimitive?.content)
         assertEquals("h-9", promptEnv["hub_session_id"]?.jsonPrimitive?.content)
-        assertEquals(7L, promptEnv["host_generation"]?.jsonPrimitive?.long)
+        assertTrue(promptEnv["host_generation"]!!.jsonPrimitive.isString, "host_generation must be serialized as a JSON string")
+        assertEquals("gen-7", promptEnv["host_generation"]?.jsonPrimitive?.content)
         val promptCmd = promptEnv["command"]!!.jsonObject
         assertEquals("send_prompt", promptCmd["action"]?.jsonPrimitive?.content)
         assertEquals("Ship the fix", promptCmd["text"]?.jsonPrimitive?.content)
@@ -369,7 +369,7 @@ class AgentHubClientTest {
         )
 
         val err = assertFailsWith<AgentHubException.HttpError> {
-            client.sendPrompt(httpsConfig, "r-1", "h-1", "Keep my draft", clientCmdId = "cmd-rej", hostGeneration = 1L)
+            client.sendPrompt(httpsConfig, "r-1", "h-1", "Keep my draft", clientCmdId = "cmd-rej", hostGeneration = "gen-1")
         }
         assertEquals(200, err.statusCode)
         assertTrue("stale host_generation" in (err.message ?: ""))
@@ -638,5 +638,85 @@ class AgentHubClientTest {
         firstPoll.await()
         assertEquals(1, calls, "Polling must run once config finishes loading.")
         pollJob.cancel()
+    }
+
+    @Test
+    fun wireParserValidatesHostGenerationBoundsAndUnwrapsNestedApprovalAndQuestionEvents() {
+        val oversizedGen = "g".repeat(129)
+        val snapRoot = HermesJson.parseToJsonElement(
+            """
+            {
+              "runners": [
+                {"runner_id": "r-oversized", "host_name": "box1", "host_generation": "$oversizedGen"},
+                {"runner_id": "r-nul", "host_name": "box2", "host_generation": "gen\u0000bad"},
+                {"runner_id": "r-str", "host_name": "box3", "host_generation": " gen-42 "}
+              ],
+              "sessions": [
+                {"runner_id": "r-str", "hub_session_id": "s-1", "host_generation": "$oversizedGen"}
+              ]
+            }
+            """.trimIndent(),
+        )
+        val parsedSnap = AgentHubWireParser.parseSnapshot(snapRoot, fetchedAtMillis = 1L)
+        assertEquals("", parsedSnap.runnerFor("r-oversized")?.hostGeneration)
+        assertEquals("", parsedSnap.runnerFor("r-nul")?.hostGeneration)
+        assertEquals("gen-42", parsedSnap.runnerFor("r-str")?.hostGeneration)
+        assertEquals("gen-42", parsedSnap.sessions.single().hostGeneration, "Invalid session gen falls back to valid runner gen")
+
+        val eventsRoot = HermesJson.parseToJsonElement(
+            """
+            {
+              "events": [
+                {
+                  "cursor": 51,
+                  "payload": {
+                    "hub_session_id": "sess-1",
+                    "event": {
+                      "kind": "approval_requested",
+                      "approval": {
+                        "approval_id": "apr-live-1",
+                        "title": "Execute migration",
+                        "command_preview": "flyway migrate"
+                      }
+                    }
+                  }
+                },
+                {
+                  "cursor": 52,
+                  "payload": {
+                    "hub_session_id": "sess-2",
+                    "event": {
+                      "kind": "question_requested",
+                      "question": {
+                        "question_id": "q-live-2",
+                        "header": "Target cluster",
+                        "prompt": "Select deployment cluster",
+                        "options": [{"label": "us-west"}, {"label": "eu-central"}]
+                      }
+                    }
+                  }
+                },
+                {
+                  "cursor": 53,
+                  "kind": "subagent",
+                  "subagent_id": "   ",
+                  "title": "Worker"
+                }
+              ]
+            }
+            """.trimIndent(),
+        )
+        val page = AgentHubWireParser.parseEventPage(eventsRoot, fallbackAfter = 0L)
+        assertEquals("apr-live-1", page.events[0].requestId)
+        assertEquals("flyway migrate", page.events[0].command)
+        assertEquals("sess-1", page.events[0].hubSessionId)
+
+        assertEquals("q-live-2", page.events[1].requestId)
+        assertEquals("Target cluster", page.events[1].title)
+        assertEquals("Select deployment cluster", page.events[1].text)
+        assertEquals(listOf("us-west", "eu-central"), page.events[1].options)
+        assertEquals("sess-2", page.events[1].hubSessionId)
+
+        assertEquals(null, page.events[2].subagentId)
     }
 }

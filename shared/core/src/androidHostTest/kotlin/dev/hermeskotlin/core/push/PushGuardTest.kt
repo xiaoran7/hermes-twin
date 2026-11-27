@@ -3,6 +3,7 @@ package dev.hermeskotlin.core.push
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class PushGuardTest {
@@ -52,5 +53,20 @@ class PushGuardTest {
         assertFalse(NtfyClient.validServer("http://ntfy.sh"))
         assertFalse(NtfyClient.validServer("https://user@evil/x"))
         assertFalse(NtfyClient.validServer("https://ntfy.sh/path"))
+    }
+
+    @Test
+    fun authTokenNeverFormatsForPublicNtfyShOrPlainHttp() {
+        assertNull(NtfyClient.formatAuthHeader("https://ntfy.sh", "tk_secret"))
+        assertNull(NtfyClient.formatAuthHeader("https://ntfy.sh/", "tk_secret"))
+        assertNull(NtfyClient.formatAuthHeader("https://NTFY.SH:443", "tk_secret"))
+        assertNull(NtfyClient.formatAuthHeader("http://push.example.org", "tk_secret"))
+        assertNull(NtfyClient.formatAuthHeader("https://push.example.org", "bad\r\ntoken"))
+        assertNull(NtfyClient.formatAuthHeader("https://push.example.org", "   "))
+
+        assertEquals("Bearer tk_secret", NtfyClient.formatAuthHeader("https://push.example.org/", "tk_secret"))
+        assertEquals("Basic dXNlcjpwdw==", NtfyClient.formatAuthHeader("https://push.example.org:8443", "Basic dXNlcjpwdw=="))
+        assertTrue(NtfyClient.isDefaultPublicServer("https://ntfy.sh/"))
+        assertFalse(NtfyClient.isDefaultPublicServer("https://push.example.org"))
     }
 }

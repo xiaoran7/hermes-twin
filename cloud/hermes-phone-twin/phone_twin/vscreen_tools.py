@@ -146,7 +146,7 @@ class VScreenRunner:
         if self._http_client_factory is not None:
             return self._http_client_factory()
         timeout = httpx.Timeout(self.config.timeout_seconds, connect=10.0)
-        return httpx.Client(timeout=timeout, follow_redirects=False)
+        return httpx.Client(timeout=timeout, follow_redirects=False, trust_env=False)
 
     def _headers(self, session: str, lang: str = "") -> Dict[str, str]:
         headers = {"Content-Type": "application/json", "X-VScreen-Session": session}
@@ -529,6 +529,8 @@ def register_vscreen_tools(ctx, runner: VScreenRunner) -> None:
         app = str(args.get("app") or "").strip()
         if not app:
             return _transport_error("INVALID_ARGS", "app is required.", session=sess)
+        if app.startswith("-"):
+            return _transport_error("INVALID_ARGS", "app must not start with '-'.", session=sess)
         if not runner.is_armed:
             return _not_armed_response(sess)
         argv = ["launch", app]
@@ -600,10 +602,12 @@ def register_vscreen_tools(ctx, runner: VScreenRunner) -> None:
             return assembled
 
         if action == "look":
+            region = str(args.get("region") or "").strip()
+            if region.startswith("-"):
+                return _transport_error("INVALID_ARGS", "region must not start with '-'.", session=sess)
             if not runner.is_armed:
                 return _not_armed_response(sess)
             argv = ["look"]
-            region = str(args.get("region") or "").strip()
             if region:
                 argv.append(region)
             last = str(args.get("last") or "").strip()

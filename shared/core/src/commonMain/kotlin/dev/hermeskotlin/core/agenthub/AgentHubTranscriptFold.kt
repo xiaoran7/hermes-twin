@@ -17,7 +17,9 @@ data class AgentHubTranscriptState(
  * - Tracks unresolved approval and question interventions across events without fabricating command IDs
  * - Bounds rendered items to [MAX_ITEMS] (500) and streaming buffers to [MAX_STREAM_BUFFER_CHARS] (128 KiB)
  */
-class AgentHubTranscriptFold {
+class AgentHubTranscriptFold(
+    private val expectedHubSessionId: String? = null,
+) {
 
     private val items = mutableListOf<FoldedTranscriptItem>()
     private val pendingById = linkedMapOf<String, AgentHubIntervention>()
@@ -63,6 +65,10 @@ class AgentHubTranscriptFold {
      */
     fun seedPendingApproval(session: AgentHubSession): AgentHubTranscriptState {
         val summary = session.pendingApproval ?: return clearSyntheticPendingSeed()
+        val summaryHubId = summary.hubSessionId?.trim().orEmpty()
+        if (summaryHubId.isNotEmpty() && session.hubSessionId.isNotBlank() && summaryHubId != session.hubSessionId.trim()) {
+            return clearSyntheticPendingSeed()
+        }
         val canonicalId = summary.requestId.trim()
         val isQuestion = summary.kind.lowercase().let {
             "question" in it || "input" in it || "clarify" in it
@@ -125,6 +131,11 @@ class AgentHubTranscriptFold {
             if (event.seq <= lastSeq) return
             lastSeq = event.seq
         }
+        val eventHubId = event.hubSessionId?.trim().orEmpty()
+        val targetHubId = expectedHubSessionId?.trim().orEmpty()
+        if (targetHubId.isNotEmpty() && eventHubId.isNotEmpty() && eventHubId != targetHubId) {
+            return
+        }
         val effectiveSeq = if (event.seq > 0L) event.seq else --syntheticSeq
         val kind = event.kind.trim().lowercase()
         val role = event.role?.trim()?.lowercase()
@@ -140,6 +151,9 @@ class AgentHubTranscriptFold {
             isTurnBoundaryEvent(kind) -> {
                 finalizeActiveThinking()
                 finalizeActiveAssistant(overrideText = event.text)
+                if (kind in TURN_COMPLETED_CLEAR_KINDS) {
+                    pendingById.clear()
+                }
             }
             isToolEvent(kind) -> handleToolEvent(event, kind, effectiveSeq)
             isSubagentEvent(kind, event) -> handleSubagentEvent(event, effectiveSeq)
@@ -452,10 +466,10 @@ class AgentHubTranscriptFold {
         finalizeActiveAssistant(overrideText = null)
         lastFinalizedAssistantRaw = null
 
-        val subId = event.subagentId
+        val subId = event.subagentId?.trim()?.takeIf { it.isNotEmpty() }
         val title = event.title?.takeIf { it.isNotBlank() } ?: "Subagent"
         val text = event.text?.trim().orEmpty()
-        if (!subId.isNullOrBlank()) {
+        if (subId != null) {
             val existingIdx = items.indexOfLast {
                 it is FoldedTranscriptItem.Subagent && it.subagentId == subId
             }
@@ -497,6 +511,8 @@ class AgentHubTranscriptFold {
         val title = event.title?.takeIf { it.isNotBlank() }
             ?: event.toolName?.takeIf { it.isNotBlank() }
             ?: if (isQuestion) "Input requested" else "Approval required"
+        val rawDetail = event.text?.trim().orEmpty()
+        val detail = if (rawDetail == title) "" else rawDetail
 
         if (hasCanonicalId) {
             removeSyntheticPendingSeeds()
@@ -506,7 +522,7 @@ class AgentHubTranscriptFold {
             requestId = canonicalId,
             kind = if (isQuestion) InterventionKind.Question else InterventionKind.Approval,
             title = title,
-            detail = event.text?.trim().orEmpty(),
+            detail = detail,
             command = event.command,
             diff = event.diff,
             options = event.options,
@@ -546,9 +562,15 @@ class AgentHubTranscriptFold {
     private fun handleSystemEvent(event: AgentHubEvent, kind: String, seq: Long) {
         finalizeActiveThinking()
         finalizeActiveAssistant(overrideText = null)
+        if (kind in HOST_LOST_KINDS) {
+            pendingById.clear()
+        }
         val text = event.text?.trim().orEmpty()
         if (text.isEmpty() && event.title.isNullOrBlank()) return
-        val isError = "error" in kind || "fail" in kind || event.status.equals("error", ignoreCase = true)
+        val isError = "error" in kind ||
+            "fail" in kind ||
+            kind in HOST_LOST_KINDS ||
+            event.status.equals("error", ignoreCase = true)
         appendItem(
             FoldedTranscriptItem.System(
                 id = "sys-$seq",
@@ -630,17 +652,18 @@ class AgentHubTranscriptFold {
             "cancelled", "canceled", "expired", "completed", "done", "dismissed",
         )
         private val INTERVENTION_OPEN_KINDS = setOf(
-            "approval", "approval_request", "approval_required", "permission_request", "tool_approval",
+            "approval", "approval_request", "approval_requested", "approval_required",
+            "permission_request", "tool_approval",
             "approval/requested", "approval/request", "approval/required",
-            "input_request", "question", "clarify", "ask_user", "intervention",
+            "input_request", "question", "question_requested", "clarify", "ask_user", "intervention",
             "question/requested", "question/request",
         )
         private val INTERVENTION_RESOLVE_KINDS = setOf(
             "approval_resolved", "approval_response", "approval_decision",
             "approval_approved", "approval_denied", "approved", "denied",
             "approval/resolved", "approval/approved", "approval/denied", "approval/response",
-            "intervention_resolved", "input_resolved", "question_answered", "clarify_resolved",
-            "question/answered", "question/resolved",
+            "intervention_resolved", "input_resolved", "question_answered", "question_resolved",
+            "clarify_resolved", "question/answered", "question/resolved",
         )
         private val THINKING_DELTA_KINDS = setOf(
             "thinking_delta", "reasoning_delta", "thought_delta",
@@ -655,8 +678,15 @@ class AgentHubTranscriptFold {
             "item/agentmessage/delta", "item/agent_message/delta",
         )
         private val TURN_BOUNDARY_KINDS = setOf(
-            "turn_complete", "turn_end", "message_end", "assistant_end", "done",
+            "turn_complete", "turn_completed", "turn_end", "message_end", "assistant_end", "done",
             "turn/completed", "turn/end",
+        )
+        private val TURN_COMPLETED_CLEAR_KINDS = setOf(
+            "turn_complete", "turn_completed", "turn_end", "done",
+            "turn/completed", "turn/end",
+        )
+        private val HOST_LOST_KINDS = setOf(
+            "host_lost", "host/lost",
         )
         private val TOOL_KINDS = setOf(
             "tool", "tool_call", "tool_use", "tool_result", "tool_output",
@@ -671,8 +701,10 @@ class AgentHubTranscriptFold {
         )
 
         /** Convenience stateless helper for folding a full list of events in one pass. */
-        fun foldAll(events: List<AgentHubEvent>): AgentHubTranscriptState =
-            AgentHubTranscriptFold().apply(events)
+        fun foldAll(
+            events: List<AgentHubEvent>,
+            expectedHubSessionId: String? = null,
+        ): AgentHubTranscriptState = AgentHubTranscriptFold(expectedHubSessionId).apply(events)
 
         /** Splits a tool payload on `"\n\n〔结果〕\n"` into `(commandOrDiff, resultOrNull)`. */
         fun splitToolPayload(raw: String?): Pair<String, String?> = splitAgentHubToolPayload(raw)
@@ -716,6 +748,6 @@ class AgentHubTranscriptFold {
 
         private fun isSystemOrErrorEvent(kind: String): Boolean =
             kind == "system" || kind == "error" || kind == "turn_error" || kind == "turn/error" ||
-                kind == "turn/failed" || kind == "notice" || kind == "warning"
+                kind == "turn/failed" || kind == "notice" || kind == "warning" || kind in HOST_LOST_KINDS
     }
 }

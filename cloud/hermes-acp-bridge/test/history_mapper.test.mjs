@@ -183,3 +183,27 @@ test("boundText strictly enforces small limits without throwing", () => {
   assert.equal(small.truncated, true);
   assert.ok(small.text.length <= 10);
 });
+
+test("mapTranscriptToItems preserves chronological order across compacted rows with identical timestamps", () => {
+  const sameTs = 1764149000;
+  const rows = [
+    { role: "user", content: "Compacted question", compacted: 1, timestamp: sameTs },
+    {
+      role: "assistant",
+      content: "Running check",
+      compacted: 1,
+      timestamp: sameTs,
+      tool_calls: [{ id: "tc_eq", function: { name: "bash", arguments: '{"command":"uname -a"}' } }],
+    },
+    { role: "tool", tool_call_id: "tc_eq", tool_name: "bash", content: "Linux host", compacted: 1, timestamp: sameTs },
+    { role: "assistant", content: "Final answer after compaction", timestamp: sameTs },
+  ];
+  const items = mapTranscriptToItems(rows);
+  assert.deepEqual(
+    items.map((i) => i.type),
+    ["userMessage", "agentMessage", "commandExecution", "agentMessage"],
+  );
+  assert.equal(items[2].status, "completed");
+  assert.equal(items[2].output, "Linux host");
+  assert.equal(items[3].text, "Final answer after compaction");
+});

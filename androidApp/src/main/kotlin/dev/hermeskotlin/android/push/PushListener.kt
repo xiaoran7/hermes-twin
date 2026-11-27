@@ -65,22 +65,38 @@ class PushListener(
     fun start() {
         scope.launch {
             withContext(Dispatchers.IO) { guard.remember(store.seen) }
-            combine(settings.settings, store.changes) { prefs, _ ->
-                Pair(prefs?.pushAnywhere == true && store.gateway() != null, prefs?.ntfyToken.orEmpty())
+            combine(settings.settings, store.changes) { prefs, changesSeq ->
+                val listen = prefs?.pushAnywhere == true && store.gateway() != null
+                val configuredServer = NtfyClient.normalizeServer(prefs?.ntfyServer.orEmpty())
+                val token = if (configuredServer != null && !NtfyClient.isDefaultPublicServer(configuredServer)) {
+                    prefs?.ntfyToken.orEmpty()
+                } else {
+                    ""
+                }
+                Triple(listen, configuredServer to token, changesSeq)
             }
                 .distinctUntilChanged()
-                .collectLatest { (listen, token) -> if (listen) listen(token) }
+                .collectLatest { (listen, serverAndToken, _) ->
+                    if (listen) listen(serverAndToken.first, serverAndToken.second)
+                }
         }
     }
 
-    private suspend fun listen(authToken: String) {
+    private suspend fun listen(configuredServer: String?, rawAuthToken: String) {
         var failures = 0
         while (true) {
             val started = System.currentTimeMillis()
             try {
                 // Inside the try: a keystore that stumbles for a moment is retried like a dropped stream.
                 val device = withContext(Dispatchers.IO) { store.device() }
-                ntfy.subscribe(device.server, device.pushTopic, store.sinceSeconds, authToken = authToken)
+                val safeAuthToken = rawAuthToken.takeIf {
+                    it.isNotBlank() &&
+                        device.server != NtfyClient.DEFAULT_SERVER &&
+                        !NtfyClient.isDefaultPublicServer(device.server) &&
+                        configuredServer != null &&
+                        configuredServer == device.server
+                }.orEmpty()
+                ntfy.subscribe(device.server, device.pushTopic, store.sinceSeconds, authToken = safeAuthToken)
                     .collect { event -> receive(device, event) }
             } catch (e: CancellationException) {
                 throw e

@@ -10,8 +10,10 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
@@ -19,13 +21,21 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @Composable
 actual fun rememberSchedulePlatformAccess(): SchedulePlatformAccess {
     val context = LocalContext.current
+    val appContext = context.applicationContext
     var version by remember { mutableIntStateOf(0) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { version++ }
-    val apps = remember(context) { loadInstalledApps(context) }
+    var apps by remember { mutableStateOf<List<AppConsentCandidate>>(emptyList()) }
+    LaunchedEffect(Unit) {
+        apps = withContext(Dispatchers.IO) {
+            loadInstalledApps(appContext)
+        }
+    }
     return remember(context, version, apps) {
         val granted = context.packageName in NotificationManagerCompat.getEnabledListenerPackages(context)
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager

@@ -8,10 +8,12 @@ ntfy, and made queryable via ``phone_screen_observe(action="events")``.
 
 from __future__ import annotations
 
+from collections import Counter
 import json
 import logging
 import re
 import time
+import uuid
 from pathlib import Path
 from typing import Callable, List, Optional
 
@@ -75,7 +77,15 @@ def _sanitize_event(device_id: str, data: dict, now_ms: int) -> dict:
     if not text and not name:
         raise ValueError("event must include text or name")
 
+    raw_eid = src.get("event_id") or data.get("event_id")
+    event_id = (
+        str(raw_eid).strip()
+        if isinstance(raw_eid, str) and re.fullmatch(r"[A-Za-z0-9_.:-]{8,96}", raw_eid.strip())
+        else uuid.uuid4().hex
+    )
+
     return {
+        "event_id": event_id,
         "device_id": device_id,
         "session": session,
         "kind": kind,
@@ -146,28 +156,39 @@ class VScreenWakeStore:
                     matched.append(item)
                 else:
                     kept.append(item)
-            if consume and matched:
+            selected = matched[:cap]
+            if consume and selected:
                 # Keep overflow if cap clipped matched items.
                 remaining = kept + matched[cap:]
                 write_private(self.path, remaining[-self.max_events :])
-            return matched[-cap:] if not consume else matched[:cap]
+            return selected
 
     def consume_events(self, events: List[dict]) -> int:
-        """Remove previously peeked events from the ring atomically under lock."""
+        """Remove previously peeked events from the ring atomically under lock by ``event_id``."""
         if not events:
             return 0
-        targets = {
+        target_ids = {
+            e["event_id"]
+            for e in events
+            if isinstance(e, dict) and isinstance(e.get("event_id"), str) and e["event_id"]
+        }
+        fallback_counts: Counter = Counter(
             (e.get("device_id"), e.get("session"), e.get("seq"), e.get("received_at"), e.get("text"))
             for e in events
-            if isinstance(e, dict)
-        }
-        if not targets:
+            if isinstance(e, dict) and not (isinstance(e.get("event_id"), str) and e.get("event_id"))
+        )
+        if not target_ids and not fallback_counts:
             return 0
         with self.store._lock():
             ring = self._load()
             remaining: List[dict] = []
             removed = 0
             for item in ring:
+                eid = item.get("event_id")
+                if isinstance(eid, str) and eid in target_ids:
+                    target_ids.discard(eid)
+                    removed += 1
+                    continue
                 sig = (
                     item.get("device_id"),
                     item.get("session"),
@@ -175,7 +196,8 @@ class VScreenWakeStore:
                     item.get("received_at"),
                     item.get("text"),
                 )
-                if sig in targets:
+                if fallback_counts.get(sig, 0) > 0:
+                    fallback_counts[sig] -= 1
                     removed += 1
                 else:
                     remaining.append(item)

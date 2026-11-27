@@ -80,13 +80,21 @@ class NtfyClient(private val client: HttpClient) {
 
         /** Formats an HTTPS-only Authorization header value for private self-hosted ntfy servers. */
         internal fun formatAuthHeader(server: String, rawToken: String?): String? {
-            if (!server.trim().startsWith("https://", ignoreCase = true)) return null
+            val normalized = normalizeServer(server) ?: return null
+            if (isDefaultPublicServer(normalized)) return null
             val trimmed = rawToken?.trim()?.takeIf { it.isNotEmpty() && '\r' !in it && '\n' !in it } ?: return null
             return if (trimmed.startsWith("Bearer ", ignoreCase = true) || trimmed.startsWith("Basic ", ignoreCase = true)) {
                 trimmed
             } else {
                 "Bearer $trimmed"
             }
+        }
+
+        /** True when [url] resolves to the shared public `https://ntfy.sh` server. */
+        fun isDefaultPublicServer(url: String?): Boolean {
+            val normalized = normalizeServer(url) ?: return false
+            return normalized.equals(DEFAULT_SERVER, ignoreCase = true) ||
+                normalized.equals("$DEFAULT_SERVER:443", ignoreCase = true)
         }
 
         /** A server Herald will use: https only, since topics and timing pass through it. */

@@ -74,7 +74,13 @@ class HeraldActivity : FragmentActivity() {
     private val notifications: ChatNotifications by inject()
     private val runtimePermissionsLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
-    ) {}
+    ) { result ->
+        if (result.isNotEmpty()) {
+            val permPrefs = getSharedPreferences(PERMISSIONS_PREFS_NAME, MODE_PRIVATE)
+            val current = permPrefs.getStringSet(KEY_ASKED_RUNTIME_PERMS, emptySet()).orEmpty()
+            permPrefs.edit { putStringSet(KEY_ASKED_RUNTIME_PERMS, current + result.keys) }
+        }
+    }
 
     private val app get() = application as HermesApplication
     private val appLock get() = app.appLock
@@ -276,14 +282,19 @@ class HeraldActivity : FragmentActivity() {
             ) {
                 add(Manifest.permission.POST_NOTIFICATIONS)
             }
-            val storagePerms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                listOf(
+            val storagePerms = when {
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> listOf(
+                    Manifest.permission.READ_MEDIA_IMAGES,
+                    Manifest.permission.READ_MEDIA_VIDEO,
+                    Manifest.permission.READ_MEDIA_AUDIO,
+                    Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED,
+                )
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> listOf(
                     Manifest.permission.READ_MEDIA_IMAGES,
                     Manifest.permission.READ_MEDIA_VIDEO,
                     Manifest.permission.READ_MEDIA_AUDIO,
                 )
-            } else {
-                listOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+                else -> listOf(Manifest.permission.READ_EXTERNAL_STORAGE)
             }
             storagePerms.forEach { perm ->
                 if (ContextCompat.checkSelfPermission(this@HeraldActivity, perm) != PackageManager.PERMISSION_GRANTED) {
@@ -301,5 +312,7 @@ class HeraldActivity : FragmentActivity() {
         const val KEY_DARK = "dark"
         const val KEY_ASKED_ESSENTIAL_PERMS = "asked_essential_permissions_v1"
         const val KEY_APP_LOCK = "app_lock"
+        const val PERMISSIONS_PREFS_NAME = "hermes_twin_permissions"
+        const val KEY_ASKED_RUNTIME_PERMS = "asked_runtime_permissions"
     }
 }

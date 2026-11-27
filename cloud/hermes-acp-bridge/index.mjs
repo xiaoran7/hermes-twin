@@ -31,6 +31,7 @@ import { createHermesApiClient, HermesApiError } from "./hermes_api.mjs";
 import { DEFAULT_MAX_TOOL_OUTPUT_CHARS, mapTranscriptToItems } from "./history_mapper.mjs";
 
 const BRIDGE_VERSION = "0.1.0";
+const DEFAULT_STDIN_DRAIN_TIMEOUT_MS = 10_000;
 
 const AGENTHUB_METHODS = new Set([
   "agenthub/probe",
@@ -95,6 +96,10 @@ export function createBridge({
   const maxToolOutputChars = parsePositiveInt(
     env.HERMES_HISTORY_MAX_TOOL_CHARS,
     DEFAULT_MAX_TOOL_OUTPUT_CHARS,
+  );
+  const stdinDrainTimeoutMs = parsePositiveInt(
+    env.HERMES_STDIN_DRAIN_TIMEOUT_MS,
+    DEFAULT_STDIN_DRAIN_TIMEOUT_MS,
   );
   const requireGatewayOnProbe =
     String(env.HERMES_PROBE_REQUIRE_GATEWAY ?? "").trim().toLowerCase() === "true" ||
@@ -363,8 +368,13 @@ export function createBridge({
     shutdownStarted = true;
     log("info", `Shutting down (${reason})`);
 
-    if (waitLocal && inFlightLocal.size > 0) {
-      await Promise.allSettled(Array.from(inFlightLocal));
+    if (waitLocal) {
+      if (inFlightLocal.size > 0) {
+        await Promise.allSettled(Array.from(inFlightLocal));
+      }
+      if (proxy.hasPendingRequests()) {
+        await proxy.waitForPendingRequests(stdinDrainTimeoutMs);
+      }
     }
 
     await proxy.shutdown();

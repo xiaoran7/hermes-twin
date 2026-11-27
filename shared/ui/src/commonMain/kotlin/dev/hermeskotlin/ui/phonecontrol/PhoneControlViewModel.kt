@@ -295,6 +295,10 @@ class PhoneControlViewModel(
             _uiState.update { it.copy(arming = true, notice = null, error = null) }
             when (val guardResult = controller.arm()) {
                 is GuardResult.Approved -> {
+                    if (!controller.config.value.armed) {
+                        _uiState.update { it.copy(arming = false) }
+                        return@launch
+                    }
                     var wasPhoneToolsOn = false
                     settingsStore?.update { current ->
                         wasPhoneToolsOn = current.phoneTools
@@ -309,6 +313,13 @@ class PhoneControlViewModel(
                             phoneTools = true,
                             phoneToolsOn = nextToolsOn,
                         )
+                    }
+                    if (!controller.config.value.armed) {
+                        settingsStore?.update { current ->
+                            current.copy(phoneToolsOn = current.phoneToolsOn.filterNot { it == PhoneTool.VScreenRun.id })
+                        }
+                        _uiState.update { it.copy(arming = false) }
+                        return@launch
                     }
                     if (phoneToolsBridge != null && (!wasPhoneToolsOn || phoneToolsBridge.status.value.state != PhoneToolsStatus.State.On)) {
                         phoneToolsBridge.setUp()
@@ -344,13 +355,13 @@ class PhoneControlViewModel(
     fun killSwitch() {
         if (_uiState.value.stopping) return
         viewModelScope.launch {
-            _uiState.update { it.copy(stopping = true, notice = null, error = null) }
+            _uiState.update { it.copy(stopping = true, arming = false, notice = null, error = null) }
+            val result = controller.disarmAndStop()
             settingsStore?.update { current ->
                 current.copy(
                     phoneToolsOn = current.phoneToolsOn.filterNot { it == PhoneTool.VScreenRun.id },
                 )
             }
-            val result = controller.disarmAndStop()
             _uiState.update {
                 it.copy(
                     stopping = false,

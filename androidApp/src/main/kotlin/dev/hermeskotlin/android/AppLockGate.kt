@@ -7,6 +7,8 @@ import androidx.biometric.BiometricManager.Authenticators
 import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import dev.hermeskotlin.core.settings.AppLockTimer
 
 /**
@@ -16,6 +18,17 @@ import dev.hermeskotlin.core.settings.AppLockTimer
 class AppLockGate(private val activity: FragmentActivity, private val timer: AppLockTimer, private val onUnlocked: () -> Unit) {
 
     private var asking = false
+    private var activePrompt: BiometricPrompt? = null
+
+    init {
+        activity.lifecycle.addObserver(LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_DESTROY || (event == Lifecycle.Event.ON_STOP && !activity.isChangingConfigurations)) {
+                asking = false
+                runCatching { activePrompt?.cancelAuthentication() }
+                activePrompt = null
+            }
+        })
+    }
 
     /** Shows the system's unlock prompt, unless it's already up. */
     fun ask() {
@@ -30,19 +43,27 @@ class AppLockGate(private val activity: FragmentActivity, private val timer: App
         val prompt = BiometricPrompt(activity, ContextCompat.getMainExecutor(activity), object : BiometricPrompt.AuthenticationCallback() {
             override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
                 asking = false
+                activePrompt = null
                 unlock()
             }
 
             // Cancelled or too many tries: the cover stays, with its Unlock button to ask again.
             override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
                 asking = false
+                activePrompt = null
             }
         })
+        activePrompt = prompt
         val info = BiometricPrompt.PromptInfo.Builder()
             .setTitle(activity.getString(R.string.app_lock_prompt_title))
             .setAllowedAuthenticators(AUTHENTICATORS)
             .build()
-        prompt.authenticate(info)
+        try {
+            prompt.authenticate(info)
+        } catch (_: Exception) {
+            asking = false
+            activePrompt = null
+        }
     }
 
     /** Hides the app's content in Recents while [on]. */

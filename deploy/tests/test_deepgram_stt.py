@@ -215,7 +215,37 @@ def test_transcribe_rejects_redirects(tmp_path: Path, key_file: Path) -> None:
                 listen_url=server.url,
             )
         assert exc_info.value.code == 302
+        exc_info.value.close()
         assert len(server.requests) == 1
+    finally:
+        server.close()
+
+
+def test_http_error_closed_on_retry_and_in_main(
+    tmp_path: Path, key_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    audio = tmp_path / "clip.wav"
+    audio.write_bytes(_make_wav_bytes())
+    closed_codes: list[int] = []
+    orig_close = HTTPError.close
+
+    def tracking_close(self: HTTPError) -> None:
+        closed_codes.append(self.code)
+        orig_close(self)
+
+    monkeypatch.setattr(HTTPError, "close", tracking_close)
+
+    def handle(attempt, _path, _headers, _body):
+        if attempt == 1:
+            return 503, {"Content-Type": "text/plain"}, b"Service Unavailable"
+        return 401, {"Content-Type": "text/plain"}, b"Unauthorized"
+
+    server = _LoopbackServer(handle)
+    try:
+        monkeypatch.setattr(deepgram_stt, "LISTEN_URL", server.url)
+        rc = deepgram_stt.main(["--key-file", str(key_file), "--retries", "1", str(audio)])
+        assert rc == 1
+        assert closed_codes == [503, 401]
     finally:
         server.close()
 

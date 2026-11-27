@@ -19,22 +19,28 @@ log = logging.getLogger(__name__)
 # Mirrors Hermes's non-messaging surface allowlist (default-deny for unknown platforms).
 NON_MESSAGING_SESSION_SURFACES = frozenset({
     "",
+    "acp",
     "api_server",
     "cli",
     "codex",
+    "cron",
     "desktop",
     "gateway",
+    "gui",
     "kanban",
     "local",
     "msgraph_webhook",
+    "oneshot",
     "tool",
     "tui",
     "webhook",
 })
 
-# Strict allowlist for privileged local/dashboard management commands (/herald-push, /phone-twin).
-# NEVER trusts webhook, msgraph_webhook, api_server, gateway, tool, or kanban.
-TRUSTED_CONTROL_SURFACES = frozenset({"", "tui", "desktop", "cli", "local"})
+# Strict allowlist for privileged local/dashboard management commands (/herald-push, /phone-twin)
+# and interactive control tools. NEVER trusts webhook, msgraph_webhook, api_server, gateway,
+# tool, kanban, a2a, or bot_room.
+TRUSTED_CONTROL_SURFACES = frozenset({"", "tui", "desktop", "gui", "cli", "local", "acp"})
+TRUSTED_OR_CRON_SURFACES = TRUSTED_CONTROL_SURFACES | frozenset({"cron"})
 
 _REDACT_PATTERNS = (
     # Authorization / Bearer / Basic tokens
@@ -108,18 +114,11 @@ def on_messaging_platform() -> bool:
 
 
 def is_trusted_surface_name(surface: str) -> bool:
-    """True only for explicit local/dashboard control surfaces."""
+    """True only for explicit local/dashboard/CLI/ACP control surfaces."""
     return str(surface or "").strip().lower() in TRUSTED_CONTROL_SURFACES
 
 
-def trusted_tool_surface(platform: str = "") -> bool:
-    """True only on explicit trusted tool surfaces (empty/tui/desktop/cli/local); fails closed.
-
-    Rejects messaging channels AND ``webhook``, ``msgraph_webhook``, ``api_server``, ``kanban``,
-    ``tool``, and ``gateway`` via ``HERMES_PLATFORM``, ``HERMES_SESSION_PLATFORM``,
-    ``HERMES_SESSION_SOURCE``, and ``session_source()`` without requiring ``tui_gateway`` in
-    ``sys.modules`` (so CLI sessions and unit tests work cleanly).
-    """
+def _collect_surface_identifiers(platform: str = "") -> Optional[tuple[str, ...]]:
     try:
         env_platform = os.getenv("HERMES_PLATFORM", "")
         sess_platform = session_env("HERMES_SESSION_PLATFORM", "")
@@ -132,21 +131,45 @@ def trusted_tool_surface(platform: str = "") -> bool:
             plugin_source = ""
         except Exception as exc:
             log.debug("phone-twin: session_source() failed: %s", type(exc).__name__)
-            return False
-        return all(
-            is_trusted_surface_name(ident)
-            for ident in (platform, env_platform, sess_platform, sess_source, plugin_source)
-        )
+            return None
+        return (platform, env_platform, sess_platform, sess_source, plugin_source)
     except Exception as exc:
-        log.debug("phone-twin: trusted_tool_surface check failed: %s", type(exc).__name__)
-        return False
+        log.debug("phone-twin: surface check failed: %s", type(exc).__name__)
+        return None
+
+
+def trusted_tool_surface(platform: str = "") -> bool:
+    """True only on explicit trusted tool surfaces (empty/tui/desktop/gui/cli/local/acp); fails closed.
+
+    Rejects messaging channels AND ``webhook``, ``msgraph_webhook``, ``api_server``, ``kanban``,
+    ``tool``, ``gateway``, ``a2a``, and ``bot_room`` via ``HERMES_PLATFORM``,
+    ``HERMES_SESSION_PLATFORM``, ``HERMES_SESSION_SOURCE``, and ``session_source()`` without
+    requiring ``tui_gateway`` in ``sys.modules`` (so CLI sessions and unit tests work cleanly).
+    """
+    idents = _collect_surface_identifiers(platform)
+    return idents is not None and all(is_trusted_surface_name(ident) for ident in idents)
+
+
+def trusted_or_cron_surface(platform: str = "") -> bool:
+    """True only on ``TRUSTED_CONTROL_SURFACES | {'cron'}``; fails closed on untrusted/messaging surfaces."""
+    idents = _collect_surface_identifiers(platform)
+    return idents is not None and all(
+        str(ident or "").strip().lower() in TRUSTED_OR_CRON_SURFACES
+        for ident in idents
+    )
 
 
 def trusted_surface(platform: str = "") -> bool:
-    """Only the authenticated local/dashboard surface may manage phones; fails closed."""
-    if "tui_gateway.server" not in sys.modules and "tui_gateway" not in sys.modules:
+    """Only the authenticated local/dashboard or standalone CLI surface may manage phones; fails closed."""
+    has_dashboard = "tui_gateway.server" in sys.modules or "tui_gateway" in sys.modules
+    has_standalone_cli = (
+        "cli" in sys.modules
+        or "hermes_cli.main" in sys.modules
+        or "hermes_cli.commands" in sys.modules
+    )
+    if not (has_dashboard or has_standalone_cli):
         return False
-    return trusted_tool_surface(platform=platform)
+    return trusted_tool_surface(platform=platform) and not on_messaging_platform()
 
 
 def turn_connection() -> str:

@@ -32,6 +32,8 @@ MAX_TEXT_BYTES = 2200
 _TIMEOUT = httpx.Timeout(15.0, connect=10.0)
 _NTFY_ORIGIN_RE = re.compile(r"^https?://(\[[0-9A-Fa-f:]+\]|[A-Za-z0-9._-]+)(:[0-9]{1,5})?$")
 _FORBIDDEN_HOST_SUFFIXES = (".localhost", ".local", ".internal", ".lan")
+_METADATA_HOSTNAMES = frozenset({"metadata.google.internal", "metadata.goog"})
+_MAX_CONNECT_IPS = 8
 
 
 def _resolve_host_ips(host: str, port: int) -> list[ipaddress.IPv4Address | ipaddress.IPv6Address]:
@@ -45,6 +47,102 @@ def _resolve_host_ips(host: str, port: int) -> list[ipaddress.IPv4Address | ipad
         except ValueError:
             continue
     return out
+
+
+class _PinnedNtfyNetworkBackend:
+    """Connect-time DNS validator + IP dialer closing the TOCTOU DNS-rebinding window."""
+
+    def __init__(self, backend: Any, allowed_host_port: Optional[tuple[str, int]] = None):
+        self._backend = backend
+        self._allowed_host_port = allowed_host_port
+
+    def _validated_connect_ips(self, host: str, port: int) -> list[str]:
+        norm_host = (host or "").strip().lower().rstrip(".")
+        if not norm_host:
+            raise httpx.ConnectError("Empty ntfy target host")
+        if self._allowed_host_port is not None and (norm_host, port) == self._allowed_host_port:
+            return [host]
+        if norm_host == "localhost" or norm_host in _METADATA_HOSTNAMES or norm_host.endswith(_FORBIDDEN_HOST_SUFFIXES):
+            raise httpx.ConnectError(f"Blocked unsafe ntfy host: {norm_host}")
+        try:
+            literal_ip = ipaddress.ip_address(norm_host)
+        except ValueError:
+            literal_ip = None
+        if literal_ip is not None:
+            if is_forbidden_ip(literal_ip):
+                raise httpx.ConnectError(f"Blocked forbidden ntfy IP: {norm_host}")
+            return [str(literal_ip)]
+        try:
+            resolved = _resolve_host_ips(norm_host, port)
+        except OSError as exc:
+            raise httpx.ConnectError(f"DNS resolution failed for {norm_host}") from exc
+        if not resolved or any(is_forbidden_ip(addr) for addr in resolved):
+            raise httpx.ConnectError(f"Blocked unsafe resolved IP for {norm_host}")
+        deduped: list[str] = []
+        for addr in resolved:
+            ip_str = str(addr)
+            if ip_str not in deduped and len(deduped) < _MAX_CONNECT_IPS:
+                deduped.append(ip_str)
+        return deduped
+
+    def connect_tcp(
+        self,
+        host: str,
+        port: int,
+        timeout: Optional[float] = None,
+        local_address: Optional[str] = None,
+        socket_options: Any = None,
+    ) -> Any:
+        import httpcore
+
+        last_exc: Optional[Exception] = None
+        for dial_host in self._validated_connect_ips(host, port):
+            try:
+                return self._backend.connect_tcp(
+                    dial_host,
+                    port,
+                    timeout=timeout,
+                    local_address=local_address,
+                    socket_options=socket_options,
+                )
+            except (httpcore.ConnectError, httpcore.ConnectTimeout) as exc:
+                last_exc = exc
+        if last_exc is not None:
+            raise last_exc
+        raise httpx.ConnectError(f"No reachable IP for {host}")
+
+    def connect_unix_socket(self, path: str, timeout: Optional[float] = None, socket_options: Any = None) -> Any:
+        raise httpx.ConnectError("Unix socket connections are disallowed for ntfy")
+
+    def sleep(self, seconds: float) -> None:
+        self._backend.sleep(seconds)
+
+
+def _allowed_self_hosted_host_port(cfg: Optional["NtfyConfig"]) -> Optional[tuple[str, int]]:
+    if cfg is None or not cfg.base_url or origins_match(cfg.base_url, DEFAULT_NTFY_URL):
+        return None
+    parts = parse_origin_parts(cfg.base_url, allow_http=True)
+    return (parts[1], parts[2]) if parts is not None else None
+
+
+def _ensure_ssrf_guarded_client(client: httpx.Client, cfg: Optional["NtfyConfig"]) -> None:
+    transport = getattr(client, "__dict__", {}).get("_transport")
+    pool = getattr(transport, "__dict__", {}).get("_pool") if transport is not None else None
+    backend = getattr(pool, "_network_backend", None) if pool is not None else None
+    if backend is None:
+        return
+    allowed_hp = _allowed_self_hosted_host_port(cfg)
+    if isinstance(backend, _PinnedNtfyNetworkBackend):
+        backend._allowed_host_port = allowed_hp
+        return
+    pool._network_backend = _PinnedNtfyNetworkBackend(backend, allowed_host_port=allowed_hp)
+
+
+def new_ntfy_client(cfg: Optional["NtfyConfig"] = None) -> httpx.Client:
+    """Create an ``httpx.Client`` with ``trust_env=False``, no redirects, and connect-time IP pinning."""
+    client = httpx.Client(timeout=_TIMEOUT, follow_redirects=False, trust_env=False)
+    _ensure_ssrf_guarded_client(client, cfg)
+    return client
 
 
 @dataclass(frozen=True)
@@ -121,7 +219,7 @@ def is_safe_target_origin(
     if parts is None:
         return False
     _scheme, host, port, _canonical = parts
-    if host == "localhost" or host.endswith(_FORBIDDEN_HOST_SUFFIXES):
+    if host == "localhost" or host in _METADATA_HOSTNAMES or host.endswith(_FORBIDDEN_HOST_SUFFIXES):
         return False
     try:
         ip = ipaddress.ip_address(host)
@@ -211,10 +309,13 @@ def publish(
 
     try:
         if client is None:
-            with httpx.Client(timeout=_TIMEOUT, follow_redirects=False) as own:
-                response = own.post(url, content=body.encode("utf-8"), headers=headers)
+            with new_ntfy_client(cfg) as own:
+                req = own.build_request("POST", url, content=body.encode("utf-8"), headers=headers)
+                response = own.send(req, follow_redirects=False)
         else:
-            response = client.post(url, content=body.encode("utf-8"), headers=headers)
+            _ensure_ssrf_guarded_client(client, cfg)
+            req = client.build_request("POST", url, content=body.encode("utf-8"), headers=headers)
+            response = client.send(req, follow_redirects=False)
     except httpx.HTTPError as exc:
         log.warning("phone-twin: couldn't reach %s: %s", origin, type(exc).__name__)
         return False

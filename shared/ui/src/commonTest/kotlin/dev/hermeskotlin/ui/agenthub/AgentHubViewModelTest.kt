@@ -6,6 +6,7 @@ import dev.hermeskotlin.core.agenthub.AgentHubClient
 import dev.hermeskotlin.core.agenthub.AgentHubConfig
 import dev.hermeskotlin.core.agenthub.AgentHubConfigStore
 import dev.hermeskotlin.core.agenthub.AgentHubRepository
+import dev.hermeskotlin.core.agenthub.AgentHubSession
 import dev.hermeskotlin.core.network.createHttpClient
 import dev.hermeskotlin.core.storage.InMemoryKeyValueStore
 import io.ktor.client.engine.mock.MockEngine
@@ -205,6 +206,94 @@ class AgentHubViewModelTest {
 
         loginGate.complete(Unit)
         assertFalse(vm.state.value.isConfigBusy)
+        vm.stopPolling()
+    }
+
+    @Test
+    fun inFlightLoginCompletingAfterLeavingScreenDoesNotStartBackgroundPolling() = runTest(dispatcher) {
+        val loginGate = CompletableDeferred<Unit>()
+        var snapshotPolls = 0
+        val client = AgentHubClient(
+            createHttpClient(
+                MockEngine(
+                    MockEngineConfig().apply {
+                        this.dispatcher = this@AgentHubViewModelTest.dispatcher
+                        addHandler { request ->
+                            when (request.url.encodedPath) {
+                                "/v1/auth/login" -> {
+                                    loginGate.await()
+                                    respond(
+                                        """{"email":"alice@example.com"}""",
+                                        HttpStatusCode.OK,
+                                        headersOf(
+                                            HttpHeaders.ContentType to listOf("application/json"),
+                                            HttpHeaders.SetCookie to listOf("__Host-agent_pulse_session=ok; Secure; Path=/"),
+                                        ),
+                                    )
+                                }
+                                "/v3/remote/sessions" -> {
+                                    snapshotPolls++
+                                    respond("""{"runners":[],"sessions":[]}""", HttpStatusCode.OK, jsonHeaders)
+                                }
+                                else -> respond("""{}""", HttpStatusCode.OK, jsonHeaders)
+                            }
+                        }
+                    },
+                ),
+            ),
+        )
+        val repo = AgentHubRepository(client, AgentHubConfigStore(InMemoryKeyValueStore()))
+        val vm = AgentHubViewModel(repo)
+
+        vm.onScreenStarted()
+        vm.loginWithPassword("https://hub.example.com", "alice@example.com", "pw")
+        // User leaves screen before login completes.
+        vm.stopPolling()
+        val pollsAfterStop = snapshotPolls
+
+        loginGate.complete(Unit)
+
+        assertEquals(pollsAfterStop, snapshotPolls, "Completing login while off-screen must not start background snapshot polling.")
+    }
+
+    @Test
+    fun session401ResetsIsLoadingTranscriptSpinnerImmediately() = runTest(dispatcher) {
+        val eventsGate = CompletableDeferred<Unit>()
+        val client = AgentHubClient(
+            createHttpClient(
+                MockEngine(
+                    MockEngineConfig().apply {
+                        this.dispatcher = this@AgentHubViewModelTest.dispatcher
+                        addHandler { request ->
+                            when (request.url.encodedPath) {
+                                "/v3/remote/events" -> {
+                                    eventsGate.await()
+                                    respond("""{"error":"expired"}""", HttpStatusCode.Unauthorized, jsonHeaders)
+                                }
+                                "/v3/remote/sessions/r1/s1" ->
+                                    respond("""{"error":"expired"}""", HttpStatusCode.Unauthorized, jsonHeaders)
+                                else -> respond("""{"error":"expired"}""", HttpStatusCode.Unauthorized, jsonHeaders)
+                            }
+                        }
+                    },
+                ),
+            ),
+        )
+        val repo = AgentHubRepository(client, AgentHubConfigStore(InMemoryKeyValueStore()))
+        repo.saveConfig(
+            AgentHubConfig(
+                baseUrl = "https://hub.example.com",
+                sessionCookie = "__Host-agent_pulse_session=stale",
+                accountEmail = "alice@example.com",
+            ),
+        )
+        val vm = AgentHubViewModel(repo)
+        vm.onScreenStarted()
+        vm.openSession(AgentHubSession(runnerId = "r1", hubSessionId = "s1", provider = "codex"))
+
+        assertTrue(vm.state.value.isSessionExpired)
+        assertFalse(vm.state.value.isLoadingTranscript, "401 expiry must immediately clear isLoadingTranscript spinner.")
+        eventsGate.complete(Unit)
         vm.stopPolling()
     }
 }

@@ -30,6 +30,8 @@ import androidx.core.content.IntentCompat
 import dev.hermeskotlin.android.R
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -40,7 +42,7 @@ import java.util.concurrent.atomic.AtomicReference
 class PlaybackCaptureService : Service() {
     private val controller: PlaybackCaptureController by inject()
     private val store: PlaybackRecordingStore by inject()
-    private val scope = CoroutineScope(Dispatchers.Main.immediate)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val stopReason = AtomicReference<StopReason?>(null)
     private var activeId: String? = null
 
@@ -50,7 +52,10 @@ class PlaybackCaptureService : Service() {
         val id = intent?.getStringExtra(EXTRA_ID)
         if (intent?.action == ACTION_STOP) {
             if (id == activeId && id != null) stopReason.compareAndSet(null, StopReason.User)
-            if (activeId == null) stopSelf()
+            if (activeId == null) {
+                if (id != null) controller.setIdle(id, controller.state.value.recordings, null)
+                stopSelf()
+            }
             return START_NOT_STICKY
         }
         if (activeId != null) return START_NOT_STICKY
@@ -86,8 +91,26 @@ class PlaybackCaptureService : Service() {
         return START_NOT_STICKY
     }
 
+    override fun onTimeout(startId: Int) {
+        handleForegroundTimeout(startId)
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        handleForegroundTimeout(startId)
+    }
+
+    private fun handleForegroundTimeout(startId: Int) {
+        Log.w(TAG, "Playback capture foreground service timed out; stopping")
+        stopReason.compareAndSet(null, StopReason.Interrupted)
+        if (activeId == null) {
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+            stopSelf(startId)
+        }
+    }
+
     override fun onDestroy() {
         stopReason.compareAndSet(null, StopReason.Interrupted)
+        scope.cancel()
         super.onDestroy()
     }
 
@@ -186,7 +209,7 @@ class PlaybackCaptureService : Service() {
     private fun appUid(packageName: String): Int {
         val uid = packageManager.getApplicationInfo(packageName, 0).uid
         check(uid >= Process.FIRST_APPLICATION_UID && uid != Process.myUid())
-        check(packageManager.getPackagesForUid(uid)?.singleOrNull() == packageName)
+        check(packageManager.getPackagesForUid(uid)?.contains(packageName) == true)
         return uid
     }
 

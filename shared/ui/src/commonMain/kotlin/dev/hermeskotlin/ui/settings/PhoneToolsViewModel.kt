@@ -42,8 +42,12 @@ class PhoneToolsViewModel(
         if (on) bridge.setUp()
     }
 
-    fun setTool(tool: PhoneTool, on: Boolean) = store.update { s ->
-        s.copy(phoneToolsOn = if (on) (s.phoneToolsOn + tool.id).distinct() else s.phoneToolsOn - tool.id)
+    fun setTool(tool: PhoneTool, on: Boolean) {
+        // Screen control requires hardware biometric arming on the Phone Control screen; only disarming is allowed here.
+        if (tool == PhoneTool.VScreenRun && on) return
+        store.update { s ->
+            s.copy(phoneToolsOn = if (on) (s.phoneToolsOn + tool.id).distinct() else s.phoneToolsOn - tool.id)
+        }
     }
 
     fun setRings(on: Boolean) = store.update { it.copy(phoneRings = on) }

@@ -328,7 +328,12 @@ def _redact_recursive(
     return value
 
 
-def _bounded_json(payload: dict, *, secrets: Tuple[str, ...] = ()) -> str:
+def _bounded_json(
+    payload: dict,
+    *,
+    secrets: Tuple[str, ...] = (),
+    fallback_cursor: Optional[int] = None,
+) -> str:
     sanitized = _redact_recursive(payload, secrets=secrets)
     text = json.dumps(sanitized, ensure_ascii=False, separators=(",", ":"))
     if len(text) <= MAX_RESPONSE_CHARS:
@@ -337,12 +342,29 @@ def _bounded_json(payload: dict, *, secrets: Tuple[str, ...] = ()) -> str:
     for list_key in ("events", "sessions"):
         items = trimmed.get(list_key)
         if isinstance(items, list) and items:
+            initial_cursors = (
+                [ev["cursor"] for ev in items if isinstance(ev, dict) and _is_strict_int(ev.get("cursor"))]
+                if list_key == "events"
+                else []
+            )
             while items:
                 items = items[: len(items) // 2]
                 trimmed[list_key] = items
                 trimmed["truncated"] = True
                 if "count" in trimmed:
                     trimmed["count"] = len(items)
+                if list_key == "events" and "next_cursor" in trimmed:
+                    cursors = [
+                        ev["cursor"]
+                        for ev in items
+                        if isinstance(ev, dict) and _is_strict_int(ev.get("cursor"))
+                    ]
+                    if cursors:
+                        trimmed["next_cursor"] = max(cursors)
+                    elif fallback_cursor is not None and _is_strict_int(fallback_cursor):
+                        trimmed["next_cursor"] = fallback_cursor
+                    elif initial_cursors:
+                        trimmed["next_cursor"] = max(0, min(initial_cursors) - 1)
                 candidate = json.dumps(trimmed, ensure_ascii=False, separators=(",", ":"))
                 if len(candidate) <= MAX_RESPONSE_CHARS:
                     return candidate

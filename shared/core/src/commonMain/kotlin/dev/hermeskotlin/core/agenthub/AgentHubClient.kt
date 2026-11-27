@@ -242,7 +242,7 @@ class AgentHubClient(
         hubId: String,
         text: String,
         clientCmdId: String,
-        hostGeneration: Long = 0L,
+        hostGeneration: String = "",
     ): AgentHubCommandResult {
         val cleanRunnerId = requireSafeId(runnerId, "runnerId")
         val cleanHubId = requireSafeId(hubId, "hubId")
@@ -264,7 +264,7 @@ class AgentHubClient(
         requestId: String,
         decision: String,
         clientCmdId: String,
-        hostGeneration: Long = 0L,
+        hostGeneration: String = "",
     ): AgentHubCommandResult {
         val cleanRunnerId = requireSafeId(runnerId, "runnerId")
         val cleanHubId = requireSafeId(hubId, "hubId")
@@ -291,7 +291,7 @@ class AgentHubClient(
         requestId: String,
         answer: String,
         clientCmdId: String,
-        hostGeneration: Long = 0L,
+        hostGeneration: String = "",
     ): AgentHubCommandResult {
         val cleanRunnerId = requireSafeId(runnerId, "runnerId")
         val cleanHubId = requireSafeId(hubId, "hubId")
@@ -313,7 +313,7 @@ class AgentHubClient(
         runnerId: String,
         hubId: String,
         clientCmdId: String,
-        hostGeneration: Long = 0L,
+        hostGeneration: String = "",
     ): AgentHubCommandResult {
         val cleanRunnerId = requireSafeId(runnerId, "runnerId")
         val cleanHubId = requireSafeId(hubId, "hubId")
@@ -360,15 +360,16 @@ class AgentHubClient(
         runnerId: String,
         hubId: String,
         clientCmdId: String,
-        hostGeneration: Long,
+        hostGeneration: String,
         command: JsonObject,
     ): AgentHubCommandResult {
         val (endpoint, cleanConfig) = requireAuthenticatedConfig(config)
+        val cleanHostGeneration = sanitizeAgentHubHostGeneration(hostGeneration)
         val url = "${endpoint.baseUrl}/v3/remote/runners/${runnerId.encodeURLPathPart()}/commands"
         val envelope = buildJsonObject {
             put("client_cmd_id", clientCmdId)
             put("hub_session_id", hubId)
-            put("host_generation", hostGeneration)
+            put("host_generation", cleanHostGeneration)
             put("command", command)
         }
         val finalResponse = executeRequest {

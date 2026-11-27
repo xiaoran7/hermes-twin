@@ -43,7 +43,7 @@ from .agenthub_wire import (
     parse_session_cookie_config,
     validate_agenthub_url,
 )
-from .hermes_compat import clamp_text, on_messaging_platform, read_ctx_config, wrap_no_cache_check
+from .hermes_compat import clamp_text, on_messaging_platform, read_ctx_config, trusted_tool_surface, wrap_no_cache_check
 
 log = logging.getLogger(__name__)
 
@@ -165,7 +165,11 @@ class AgentHubClient:
     def _new_client(self) -> httpx.Client:
         if self._http_client_factory is not None:
             return self._http_client_factory()
-        return httpx.Client(timeout=httpx.Timeout(self.config.timeout_seconds, connect=8.0), follow_redirects=False)
+        return httpx.Client(
+            timeout=httpx.Timeout(self.config.timeout_seconds, connect=8.0),
+            follow_redirects=False,
+            trust_env=False,
+        )
 
     def _secrets(self) -> Tuple[str, ...]:
         base = list(self.config.secrets())
@@ -540,7 +544,7 @@ class AgentHubClient:
         }
         if sliced or remote_truncated:
             payload["truncated"] = True
-        return _bounded_json(payload, secrets=secrets)
+        return _bounded_json(payload, secrets=secrets, fallback_cursor=after)
 
     def send_prompt(
         self,
@@ -678,12 +682,12 @@ def register_agenthub_tools(ctx, client: AgentHubClient) -> None:
     """Register the 4 AgentHub Remote v3 control tools with dynamic uncached checks."""
 
     def _guard() -> Optional[str]:
-        if on_messaging_platform():
-            return _error("AgentHub remote control tools are unavailable on untrusted messaging platforms.")
+        if not trusted_tool_surface() or on_messaging_platform():
+            return _error("AgentHub remote control tools are unavailable on untrusted or messaging platforms.")
         return None
 
     def _available() -> bool:
-        return client.config.configured and not on_messaging_platform()
+        return client.config.configured and trusted_tool_surface() and not on_messaging_platform()
 
     check = wrap_no_cache_check(_available)
 

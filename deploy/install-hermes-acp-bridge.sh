@@ -67,6 +67,7 @@ RUNTIME_FILES=(
   "hermes_api.mjs"
   "acp_binary.mjs"
   "acp_proxy.mjs"
+  "acp_session_meta.mjs"
   "history_mapper.mjs"
   "README.md"
 )
@@ -103,6 +104,7 @@ chmod 0644 \
   "$STAGE_DIR/hermes_api.mjs" \
   "$STAGE_DIR/acp_binary.mjs" \
   "$STAGE_DIR/acp_proxy.mjs" \
+  "$STAGE_DIR/acp_session_meta.mjs" \
   "$STAGE_DIR/history_mapper.mjs" \
   "$STAGE_DIR/README.md"
 

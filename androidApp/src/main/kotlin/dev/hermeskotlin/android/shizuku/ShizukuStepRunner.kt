@@ -13,13 +13,21 @@ internal data class ShizukuStepFailure(
     val message: String,
 )
 
+/** Minimal interface over [ShizukuDisplayOps] so [ShizukuStepRunner] is cleanly unit-testable on JVM. */
+internal interface ShizukuStepOps {
+    suspend fun runInputCommand(displayId: Int, vararg subArgs: String): ShizukuExecOutput
+    fun inputFailureCode(res: ShizukuExecOutput): String
+    suspend fun executeTypeText(displayId: Int, text: String): TypeTextOutcome
+}
+
 /**
- * Executes individual parsed [ShizukuActDsl.Step] commands via [ShizukuDisplayOps],
- * enforcing `displayId`-scoped UI tree cache lookups and unconditionally invalidating
- * cached UI state after every UI-mutating step (`tap`, `swipe`, `scroll`, `type`, `key`).
+ * Executes individual parsed [ShizukuActDsl.Step] commands via [ShizukuStepOps],
+ * enforcing `displayId`-scoped UI tree cache lookups, invalidating cached UI state
+ * after every UI-mutating step (`tap`, `swipe`, `scroll`, `type`, `key`), and failing
+ * fast with `STALE_ELEMENT` if a subsequent step in the same batch uses `tap #N`.
  */
 internal class ShizukuStepRunner(
-    private val ops: ShizukuDisplayOps,
+    private val ops: ShizukuStepOps,
 ) {
     suspend fun executeStep(
         step: ShizukuActDsl.Step,
@@ -32,27 +40,39 @@ internal class ShizukuStepRunner(
         cachedScreen: () -> ParsedUiScreen?,
         observeFreshTree: suspend () -> ParsedUiScreen,
         invalidateScreen: () -> Unit,
+        uiMutatedInBatch: Boolean = false,
+        onUiMutated: () -> Unit = {},
     ): ShizukuStepFailure? = when (step) {
         is ShizukuActDsl.Step.TapPoint -> {
             val res = ops.runInputCommand(displayId, "tap", step.x.toString(), step.y.toString())
             invalidateScreen()
+            onUiMutated()
             val failCode = if (res.ok) null else ops.inputFailureCode(res)
             recordStep(stepLogs, stepNum, step.raw, res.ok, x = step.x, y = step.y, code = failCode)
             if (res.ok) null else ShizukuStepFailure(failCode ?: ShizukuDisplayOps.CODE_INPUT_FAILED, "tap failed: ${res.stderr.ifBlank { res.stdout }}")
         }
         is ShizukuActDsl.Step.TapElementId -> {
-            val current = cachedScreen() ?: observeFreshTree()
-            val target = current.findById(step.elementId)
-            if (target == null) {
-                recordStep(stepLogs, stepNum, step.raw, ok = false, code = "NOT_FOUND")
-                val hint = if (displayId != 0) " (virtual display is visual-only; use tap x y)" else ""
-                ShizukuStepFailure("NOT_FOUND", "Element #${step.elementId} not found on display #$displayId ($modeLabel)$hint.")
+            if (uiMutatedInBatch) {
+                recordStep(stepLogs, stepNum, step.raw, ok = false, code = CODE_STALE_ELEMENT)
+                ShizukuStepFailure(
+                    CODE_STALE_ELEMENT,
+                    "Screen changed after an earlier action in this batch; observe again or tap by visible label.",
+                )
             } else {
-                val res = ops.runInputCommand(displayId, "tap", target.centerX.toString(), target.centerY.toString())
-                invalidateScreen()
-                val failCode = if (res.ok) null else ops.inputFailureCode(res)
-                recordStep(stepLogs, stepNum, step.raw, res.ok, x = target.centerX, y = target.centerY, code = failCode)
-                if (res.ok) null else ShizukuStepFailure(failCode ?: ShizukuDisplayOps.CODE_INPUT_FAILED, "tap #${step.elementId} failed: ${res.stderr}")
+                val current = cachedScreen() ?: observeFreshTree()
+                val target = current.findById(step.elementId)
+                if (target == null) {
+                    recordStep(stepLogs, stepNum, step.raw, ok = false, code = "NOT_FOUND")
+                    val hint = if (displayId != 0) " (virtual display is visual-only; use tap x y)" else ""
+                    ShizukuStepFailure("NOT_FOUND", "Element #${step.elementId} not found on display #$displayId ($modeLabel)$hint.")
+                } else {
+                    val res = ops.runInputCommand(displayId, "tap", target.centerX.toString(), target.centerY.toString())
+                    invalidateScreen()
+                    onUiMutated()
+                    val failCode = if (res.ok) null else ops.inputFailureCode(res)
+                    recordStep(stepLogs, stepNum, step.raw, res.ok, x = target.centerX, y = target.centerY, code = failCode)
+                    if (res.ok) null else ShizukuStepFailure(failCode ?: ShizukuDisplayOps.CODE_INPUT_FAILED, "tap #${step.elementId} failed: ${res.stderr}")
+                }
             }
         }
         is ShizukuActDsl.Step.TapText -> {
@@ -65,6 +85,7 @@ internal class ShizukuStepRunner(
             } else {
                 val res = ops.runInputCommand(displayId, "tap", target.centerX.toString(), target.centerY.toString())
                 invalidateScreen()
+                onUiMutated()
                 val failCode = if (res.ok) null else ops.inputFailureCode(res)
                 recordStep(stepLogs, stepNum, step.raw, res.ok, x = target.centerX, y = target.centerY, code = failCode)
                 if (res.ok) null else ShizukuStepFailure(failCode ?: ShizukuDisplayOps.CODE_INPUT_FAILED, "tap \"${step.query}\" failed: ${res.stderr}")
@@ -78,6 +99,7 @@ internal class ShizukuStepRunner(
                 step.durationMs.toString(),
             )
             invalidateScreen()
+            onUiMutated()
             val failCode = if (res.ok) null else ops.inputFailureCode(res)
             recordStep(stepLogs, stepNum, step.raw, res.ok, code = failCode)
             if (res.ok) null else ShizukuStepFailure(failCode ?: ShizukuDisplayOps.CODE_INPUT_FAILED, "swipe failed: ${res.stderr}")
@@ -91,6 +113,7 @@ internal class ShizukuStepRunner(
             }
             val res = ops.runInputCommand(displayId, "swipe", x1.toString(), y1.toString(), x2.toString(), y2.toString(), "340")
             invalidateScreen()
+            onUiMutated()
             val failCode = if (res.ok) null else ops.inputFailureCode(res)
             recordStep(stepLogs, stepNum, step.raw, res.ok, code = failCode)
             if (res.ok) null else ShizukuStepFailure(failCode ?: ShizukuDisplayOps.CODE_INPUT_FAILED, "scroll ${step.direction} failed: ${res.stderr}")
@@ -98,12 +121,14 @@ internal class ShizukuStepRunner(
         is ShizukuActDsl.Step.TypeText -> {
             val outcome = ops.executeTypeText(displayId, step.text)
             invalidateScreen()
+            onUiMutated()
             recordStep(stepLogs, stepNum, step.raw, outcome.ok, code = outcome.code)
             if (outcome.ok) null else ShizukuStepFailure(outcome.code ?: ShizukuDisplayOps.CODE_INPUT_FAILED, outcome.message)
         }
         is ShizukuActDsl.Step.Key -> {
             val res = ops.runInputCommand(displayId, "keyevent", step.keyCode.toString())
             invalidateScreen()
+            onUiMutated()
             val failCode = if (res.ok) null else ops.inputFailureCode(res)
             recordStep(stepLogs, stepNum, step.raw, res.ok, code = failCode)
             if (res.ok) null else ShizukuStepFailure(failCode ?: ShizukuDisplayOps.CODE_INPUT_FAILED, "key ${step.name} failed: ${res.stderr}")
@@ -113,6 +138,10 @@ internal class ShizukuStepRunner(
             recordStep(stepLogs, stepNum, step.raw, ok = true)
             null
         }
+    }
+
+    companion object {
+        const val CODE_STALE_ELEMENT = "STALE_ELEMENT"
     }
 
     private fun recordStep(

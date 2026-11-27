@@ -195,15 +195,25 @@ class ScheduleRepository(
         autoCreatedByPackage: String? = null,
         nowEpochMs: Long = clock(),
     ): ScheduleEvent {
+        var savedEvent = event
         val eventsToSync = mutex.withLock {
             ensureLoadedLocked(nowEpochMs)
+            val existing = snapshot.events.firstOrNull { it.id == event.id }
+            val sourceIsLocalOnly = !event.sourceCaptureId.isNullOrBlank() &&
+                snapshot.captures.any { it.id == event.sourceCaptureId && it.localOnly }
+            val effectiveEvent = if ((existing?.localOnly == true || sourceIsLocalOnly) && !event.localOnly) {
+                event.copy(localOnly = true)
+            } else {
+                event
+            }
+            savedEvent = effectiveEvent
             val nextEvents = retainEvents(
-                events = snapshot.events.filterNot { it.id == event.id } + event,
+                events = snapshot.events.filterNot { it.id == effectiveEvent.id } + effectiveEvent,
                 nowEpochMs = nowEpochMs,
             )
             val nextAudit = if (!autoCreatedByPackage.isNullOrBlank()) {
                 pruneAudit(
-                    snapshot.autoAudit + AutoEventAuditEntry(autoCreatedByPackage, event.id, nowEpochMs),
+                    snapshot.autoAudit + AutoEventAuditEntry(autoCreatedByPackage, effectiveEvent.id, nowEpochMs),
                     nowEpochMs,
                 )
             } else {
@@ -214,7 +224,7 @@ class ScheduleRepository(
             nextEvents
         }
         alarmSync.syncAlarms(eventsToSync)
-        return event
+        return savedEvent
     }
 
     /** Marks [eventId] cancelled and re-syncs OS alarms so cancelled reminders never fire. */
@@ -373,8 +383,17 @@ class ScheduleRepository(
         } else {
             PersistedScheduleSnapshot()
         }
+        val localOnlyCaptureIds = snapshot.captures.asSequence().filter { it.localOnly }.map { it.id }.toSet()
+        val migratedEvents = snapshot.events.map { ev ->
+            if (!ev.localOnly && ev.sourceCaptureId != null && ev.sourceCaptureId in localOnlyCaptureIds) {
+                ev.copy(localOnly = true)
+            } else {
+                ev
+            }
+        }
         snapshot = snapshot.copy(
             policy = sanitizePolicy(snapshot.policy),
+            events = migratedEvents,
             autoAudit = pruneAudit(snapshot.autoAudit, nowEpochMs),
         )
         loaded = true

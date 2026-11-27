@@ -15,6 +15,8 @@ export async function startMockHermesGateway(config = {}) {
     sessionsStatus: config.sessionsStatus ?? 200,
     modelOptionsStatus: config.modelOptionsStatus ?? 200,
     redirectTo: config.redirectTo ?? null,
+    messagesDescending: config.messagesDescending ?? false,
+    messagesOrderOverride: config.messagesOrderOverride ?? null,
     modelOptionsPayload: config.modelOptionsPayload ?? {
       model: "claude-sonnet-4",
       provider: "anthropic",
@@ -210,13 +212,22 @@ export async function startMockHermesGateway(config = {}) {
       if (state.mode === "dashboard") {
         return sendJson(200, { session_id: sid, messages: rows });
       }
-      const ordered = order === "latest" ? rows.slice().reverse() : rows;
-      const sliced = ordered.slice(offset, offset + limit);
+      let sliced;
+      if (state.messagesDescending) {
+        sliced = rows.slice().reverse().slice(offset, offset + limit);
+      } else if (order === "latest") {
+        const end = Math.max(0, rows.length - offset);
+        const start = Math.max(0, end - limit);
+        sliced = rows.slice(start, end);
+      } else {
+        sliced = rows.slice(offset, offset + limit);
+      }
+      const reportedOrder = state.messagesOrderOverride ?? order;
       return sendJson(200, {
         object: "list",
         session_id: sid,
         data: sliced,
-        pagination: { limit, offset, order, returned: sliced.length },
+        pagination: { limit, offset, order: reportedOrder, returned: sliced.length },
       });
     }
 

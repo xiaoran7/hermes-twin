@@ -28,6 +28,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.composables.icons.lucide.AlarmClock
 import com.composables.icons.lucide.CalendarClock
@@ -84,9 +85,9 @@ import org.koin.compose.viewmodel.koinViewModel
 @Composable
 fun ScheduleScreen(
     onBack: () -> Unit,
-    notificationAccessGranted: Boolean = false,
-    onOpenNotificationAccess: () -> Unit = {},
-    installedApps: List<AppConsentCandidate> = emptyList(),
+    notificationAccessGranted: Boolean? = null,
+    onOpenNotificationAccess: (() -> Unit)? = null,
+    installedApps: List<AppConsentCandidate>? = null,
     exactAlarmGranted: Boolean? = null,
     postNotificationsGranted: Boolean? = null,
     onOpenExactAlarmSettings: (() -> Unit)? = null,
@@ -94,7 +95,11 @@ fun ScheduleScreen(
     viewModel: ScheduleViewModel = koinViewModel(),
 ) {
     val ui = viewModel.uiState.collectAsStateWithLifecycle().value
-    val fallbackAccess = if (exactAlarmGranted == null ||
+    val fallbackAccess = if (
+        notificationAccessGranted == null ||
+        onOpenNotificationAccess == null ||
+        installedApps == null ||
+        exactAlarmGranted == null ||
         postNotificationsGranted == null ||
         onOpenExactAlarmSettings == null ||
         onOpenAppNotificationSettings == null
@@ -102,6 +107,22 @@ fun ScheduleScreen(
         rememberSchedulePlatformAccess()
     } else {
         null
+    }
+    val resolvedNotificationAccessGranted = notificationAccessGranted ?: fallbackAccess?.notificationAccessGranted ?: false
+    val resolvedInstalledApps = installedApps ?: fallbackAccess?.installedApps.orEmpty()
+    val resolvedOpenNotificationAccess: () -> Unit =
+        onOpenNotificationAccess ?: { fallbackAccess?.openNotificationAccessSettings(); Unit }
+
+    LifecycleStartEffect(viewModel) {
+        viewModel.refreshClock()
+        onStopOrDispose {}
+    }
+
+    LaunchedEffect(viewModel) {
+        while (true) {
+            delay(60_000L)
+            viewModel.refreshClock()
+        }
     }
 
     LaunchedEffect(ui.bannerMessage) {
@@ -124,8 +145,8 @@ fun ScheduleScreen(
 
     ScheduleContent(
         ui = ui,
-        notificationAccessGranted = notificationAccessGranted,
-        installedApps = installedApps,
+        notificationAccessGranted = resolvedNotificationAccessGranted,
+        installedApps = resolvedInstalledApps,
         exactAlarmGranted = exactAlarmGranted ?: fallbackAccess?.exactAlarmGranted ?: true,
         postNotificationsGranted = postNotificationsGranted ?: fallbackAccess?.postNotificationsGranted ?: true,
         onBack = onBack,
@@ -133,7 +154,7 @@ fun ScheduleScreen(
         onSelectLedgerFilter = viewModel::selectLedgerFilter,
         onOpenSettings = viewModel::openSettings,
         onCloseSettings = viewModel::closeSettings,
-        onOpenNotificationAccess = onOpenNotificationAccess,
+        onOpenNotificationAccess = resolvedOpenNotificationAccess,
         onOpenExactAlarmSettings = onOpenExactAlarmSettings ?: { fallbackAccess?.openExactAlarmSettings(); Unit },
         onOpenAppNotificationSettings = onOpenAppNotificationSettings ?: { fallbackAccess?.openAppNotificationSettings(); Unit },
         onSyncNow = viewModel::syncNow,
@@ -148,7 +169,7 @@ fun ScheduleScreen(
         onBatchIntervalChange = viewModel::setBatchIntervalMinutes,
         onAppCaptureAllowedChange = viewModel::setAppCaptureAllowed,
         onAppAutoEventAllowedChange = viewModel::setAppAutoEventAllowed,
-        onSelectCommonApps = { viewModel.selectCommonApps(installedApps) },
+        onSelectCommonApps = { viewModel.selectCommonApps(resolvedInstalledApps) },
     )
 }
 
@@ -380,7 +401,7 @@ private fun UpcomingTab(
 ) {
     val todayEpochDay = ScheduleCalendarMath.toCivil(nowEpochMs, tzOffsetMinutes).epochDay
     val todayEvents = events.filter {
-        ScheduleCalendarMath.toCivil(it.startEpochMs, tzOffsetMinutes).epochDay == todayEpochDay
+        ScheduleCalendarMath.toCivil(it.startEpochMs, tzOffsetMinutes).epochDay <= todayEpochDay
     }
     val laterEvents = events.filter {
         ScheduleCalendarMath.toCivil(it.startEpochMs, tzOffsetMinutes).epochDay > todayEpochDay

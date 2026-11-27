@@ -4,7 +4,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.composeunstyled.Text
@@ -36,6 +38,16 @@ internal fun NtfyConfigDialog(
 ) {
     val serverState = rememberTextFieldState(initialText = currentServer)
     val tokenState = rememberTextFieldState(initialText = currentToken)
+    LaunchedEffect(visible) {
+        if (visible) {
+            serverState.setTextAndPlaceCursorAtEnd(currentServer)
+            tokenState.setTextAndPlaceCursorAtEnd(currentToken)
+        }
+    }
+    val rawServer = serverState.text.toString().trim()
+    val isServerValid = rawServer.isEmpty() || NtfyClient.validServer(rawServer)
+    val hintText = stringResource(Res.string.settings_ntfy_hint)
+
     Dialog(
         visible = visible,
         onDismissRequest = onDismiss,
@@ -49,10 +61,17 @@ internal fun NtfyConfigDialog(
             )
             Button(
                 stringResource(Res.string.settings_ntfy_save),
+                enabled = isServerValid,
                 onClick = {
-                    val rawServer = serverState.text.toString().trim()
-                    val cleanServer = if (rawServer.isEmpty()) "" else NtfyClient.resolveServer(rawServer)
-                    onSave(cleanServer, tokenState.text.toString().trim())
+                    val draftServer = serverState.text.toString().trim()
+                    if (draftServer.isNotEmpty() && !NtfyClient.validServer(draftServer)) {
+                        return@Button
+                    }
+                    val normalized = NtfyClient.normalizeServer(draftServer)
+                    val isPublicDefault = normalized == null || NtfyClient.isDefaultPublicServer(normalized)
+                    val cleanServer = if (isPublicDefault) "" else normalized
+                    val cleanToken = if (isPublicDefault) "" else tokenState.text.toString().trim()
+                    onSave(cleanServer, cleanToken)
                 },
                 size = ButtonSize.Small,
             )
@@ -60,13 +79,14 @@ internal fun NtfyConfigDialog(
     ) {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(
-                stringResource(Res.string.settings_ntfy_hint),
+                hintText,
                 style = Theme[typography][caption],
                 color = Theme[colors][textTertiary],
             )
             TextField(
                 state = serverState,
                 placeholder = "https://ntfy.example.com",
+                error = if (!isServerValid) hintText else null,
                 modifier = Modifier.fillMaxWidth(),
             )
             TextField(

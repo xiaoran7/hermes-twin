@@ -22,6 +22,7 @@ import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import dev.hermeskotlin.android.HermesApplication
 import dev.hermeskotlin.core.vscreen.BiometricProof
 import dev.hermeskotlin.core.vscreen.GuardResult
 import dev.hermeskotlin.core.vscreen.PhoneControlGuard
@@ -126,6 +127,9 @@ class BiometricGuard(
         if (!isAvailable()) {
             return GuardResult.Unavailable("请先在系统设置中启用指纹/面容或锁屏密码。")
         }
+        if (isAppLocked()) {
+            return GuardResult.Unavailable("应用已锁定，请先解锁 Hermes Twin。")
+        }
         val activity = resolveActiveActivity()
             ?: return GuardResult.Unavailable("当前没有前台界面，无法弹出生物识别确认窗口。")
 
@@ -159,9 +163,10 @@ class BiometricGuard(
                 }
 
                 destroyObserver = LifecycleEventObserver { _, event ->
-                    if (event == Lifecycle.Event.ON_DESTROY) {
+                    val backgrounded = event == Lifecycle.Event.ON_STOP && !activity.isChangingConfigurations
+                    if (event == Lifecycle.Event.ON_DESTROY || backgrounded) {
                         runCatching { promptRef?.cancelAuthentication() }
-                        finish(PromptOutcome.Failed(GuardResult.Cancelled("页面已关闭或重建，生物识别确认已取消。")))
+                        finish(PromptOutcome.Failed(GuardResult.Cancelled("页面已关闭或切入后台，生物识别确认已取消。")))
                     }
                 }
 
@@ -415,13 +420,18 @@ class BiometricGuard(
         Authenticators.BIOMETRIC_STRONG
     }
 
+    private fun isAppLocked(): Boolean =
+        (application as? HermesApplication)?.appLock?.locked?.value == true
+
     private fun isActivityPromptSafe(activity: FragmentActivity): Boolean =
-        !activity.isFinishing &&
+        !isAppLocked() &&
+            !activity.isFinishing &&
             !activity.isDestroyed &&
             activity.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) &&
             !activity.supportFragmentManager.isStateSaved
 
     private fun resolveActiveActivity(): FragmentActivity? {
+        if (isAppLocked()) return null
         val candidate = activityProvider?.invoke() ?: currentActivityRef?.get() ?: return null
         if (candidate.isFinishing || candidate.isDestroyed) return null
         if (!candidate.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return null

@@ -239,4 +239,59 @@ class PlaybackCaptureControllerTest {
             scope.cancel()
         }
     }
+
+    @Test
+    fun switchingRecordingsPreservesInMemoryCheckpointOverStaleDiskSidecar() = runBlocking {
+        val store = PlaybackRecordingStore(directory.root)
+        val first = createRecording(store, listOf(24 to 1300.toShort(), 24 to 1300.toShort()))
+        store.saveTranscript(first, "[0:00] Old saved transcript")
+        Thread.sleep(5)
+        store.begin("com.chaoxing.mobile").apply {
+            val block = ShortArray(PCM_SAMPLE_RATE / 5) { 1000 }
+            repeat(5) { append(block, block.size) }
+            finish(interrupted = false)
+        }
+        val all = store.list()
+        val recA = all.single { it.id == first.id }
+        val recB = all.single { it.id != first.id }
+        store.saveTranscript(recB, "[0:00] Recording B transcript")
+
+        val target = PlaybackGatewayTarget(GatewayUrl.parse("https://hermes.example.com"), "default")
+        var calls = 0
+        val transcriber = object : PlaybackTranscriber {
+            override suspend fun resolveTarget(): PlaybackGatewayTarget = target
+            override suspend fun transcribe(target: PlaybackGatewayTarget, wavBytes: ByteArray): ApiResult<String> {
+                calls += 1
+                return if (calls == 1) ApiResult.Success("Fresh chunk 1")
+                else ApiResult.Unavailable("network drop")
+            }
+        }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val controller = newController(store, scope, transcriber)
+            waitUntil { controller.state.value.phase == CapturePhase.Idle }
+
+            // Start forceRestart on recA; chunk 1 succeeds, chunk 2 fails.
+            controller.transcribe(recA, forceRestart = true)
+            waitUntil { controller.transcript.value?.busy == false }
+            assertEquals("[0:00] Fresh chunk 1", controller.transcript.value?.text)
+            assertTrue(controller.transcript.value?.resumable == true)
+
+            // Switch to recB -> loads recB's saved transcript.
+            controller.loadSavedTranscript(recB.copy(hasTranscript = true))
+            waitUntil { controller.transcript.value?.recordingId == recB.id }
+            assertEquals("[0:00] Recording B transcript", controller.transcript.value?.text)
+
+            // Switch back to recA -> must restore unfinished checkpoint ("Fresh chunk 1"), NOT overwrite with old disk text!
+            controller.loadSavedTranscript(recA.copy(hasTranscript = true))
+            val restored = controller.transcript.value!!
+            assertEquals(recA.id, restored.recordingId)
+            assertEquals("[0:00] Fresh chunk 1", restored.text)
+            assertTrue(restored.partial)
+            assertTrue(restored.resumable)
+            assertEquals(TranscriptIssue.GatewayFailed, restored.issue)
+        } finally {
+            scope.cancel()
+        }
+    }
 }

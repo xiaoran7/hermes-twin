@@ -18,6 +18,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.util.concurrent.atomic.AtomicLong
@@ -33,7 +34,13 @@ class ShizukuScreenExecutor(
     context: Context,
     private val manager: ShizukuManager,
     private val virtualDisplay: ShizukuVirtualDisplay = ShizukuVirtualDisplay(context),
+    private val clockMs: () -> Long = System::currentTimeMillis,
 ) : NativeShizukuBridge {
+
+    private data class CachedUiScreen(
+        val screen: ParsedUiScreen,
+        val capturedAtMs: Long,
+    )
 
     private val device = ShizukuDeviceHelper(context)
     private val ops = ShizukuDisplayOps(manager, virtualDisplay, device)
@@ -54,7 +61,7 @@ class ShizukuScreenExecutor(
     private var activeComponent: String = ""
 
     @Volatile
-    private var lastScreen: ParsedUiScreen? = null
+    private var lastScreen: CachedUiScreen? = null
 
     override fun refreshState() {
         manager.refreshState()
@@ -64,9 +71,10 @@ class ShizukuScreenExecutor(
     override fun requestPermission(): Boolean = manager.requestPermission()
 
     override suspend fun probeStatus(): VScreenStatus {
-        val checkedAt = System.currentTimeMillis()
+        val checkedAt = clockMs()
         val st = manager.refreshState()
-        manager.setVirtualDisplayId(virtualDisplay.currentDisplayId())
+        val displayId = virtualDisplay.currentDisplayId()
+        manager.setVirtualDisplayId(displayId)
 
         if (!st.binderAlive) {
             return VScreenStatus(
@@ -94,10 +102,26 @@ class ShizukuScreenExecutor(
                 checkedAtMillis = checkedAt,
             )
         }
+        // Passive probe when not bound yet: avoid eagerly spawning a privileged uid=2000 process on idle status checks.
+        if (!st.serviceBound) {
+            return VScreenStatus(
+                reachable = true,
+                ready = true,
+                endpointUrl = NoOpNativeShizukuBridge.NATIVE_ENDPOINT,
+                appVersion = BuildConfig.VERSION_NAME,
+                privilege = privilegeLabel(st.shizukuUid),
+                connection = "SHIZUKU_STANDBY",
+                accessibilityConnected = false,
+                displayId = displayId,
+                currentApp = activePackage.takeIf { it.isNotBlank() },
+                blockingReasons = emptyList(),
+                error = null,
+                checkedAtMillis = checkedAt,
+            )
+        }
 
         val bound = manager.getService() != null
         val fresh = manager.state.value
-        val displayId = virtualDisplay.currentDisplayId()
         return VScreenStatus(
             reachable = true,
             ready = bound,
@@ -115,14 +139,12 @@ class ShizukuScreenExecutor(
     }
 
     /**
-     * Emergency disarm / kill-switch entry point: bumps [generation], clears cached screen & session state,
-     * releases [virtualDisplay], and force-unbinds `:shizuku_shell` if an exec command is currently in flight.
+     * Disarm / mode-switch / kill-switch entry point: bumps [generation], clears cached screen & session state,
+     * releases [virtualDisplay], and unconditionally unbinds `:shizuku_shell` so no idle uid=2000 process leaks.
      */
     override suspend fun releaseVirtualDisplay() {
         resetLocalStateAndVirtualDisplay()
-        if (execMutex.isLocked) {
-            manager.forceUnbindOnKill()
-        }
+        manager.forceUnbindOnKill()
     }
 
     override suspend fun run(
@@ -170,14 +192,23 @@ class ShizukuScreenExecutor(
             put("host", "native-shizuku")
             status.displayId?.let { put("display_id", it) }
             status.currentApp?.let { put("current_app", it) }
+            if (status.blockingReasons.isNotEmpty()) {
+                put("blocking_reasons", JsonArray(status.blockingReasons.map(::JsonPrimitive)))
+            }
+            status.error?.let { put("error", it) }
+        }
+        val summary = if (status.ready) {
+            "Native Shizuku ready (${status.privilege})."
+        } else {
+            status.error ?: status.blockingReasons.firstOrNull() ?: "Native Shizuku is not ready."
         }
         return VScreenRunResult(
-            ok = status.ready,
+            ok = true,
             recoverable = false,
-            exitCode = if (status.ready) 0 else 1,
-            code = if (status.ready) "OK" else "NOT_READY",
-            transportError = !status.ready,
-            rawOutput = status.error ?: "Native Shizuku ready (${status.privilege}).",
+            exitCode = 0,
+            code = "OK",
+            transportError = false,
+            rawOutput = summary,
             session = session,
             rawPayload = payload,
         )
@@ -598,7 +629,7 @@ class ShizukuScreenExecutor(
         }
         virtualDisplay.release()
         manager.setVirtualDisplayId(null)
-        activeDisplayId = 0
+        activeDisplayId = null
         delay(ACT_SETTLE_MS)
         if (generation.get() != startGen) return disarmedRecoverableResult(session)
         val obs = observeAndCache(0, MODE_MAIN_SCREEN, fetchScreenshot, startGen)
@@ -619,12 +650,14 @@ class ShizukuScreenExecutor(
     }
 
     private fun cachedScreenFor(displayId: Int): ParsedUiScreen? =
-        lastScreen?.takeIf { it.displayId == displayId }
+        lastScreen?.takeIf {
+            it.screen.displayId == displayId && (clockMs() - it.capturedAtMs) in 0L..SCREEN_CACHE_TTL_MS
+        }?.screen
 
     private suspend fun observeTreeAndCache(displayId: Int, modeLabel: String, expectedGen: Long): ParsedUiScreen {
         val parsed = ops.observeTree(displayId, modeLabel, activePackage, activeComponent)
         if (generation.get() == expectedGen) {
-            lastScreen = parsed
+            lastScreen = CachedUiScreen(parsed, clockMs())
         }
         return parsed
     }
@@ -637,17 +670,19 @@ class ShizukuScreenExecutor(
     ): ShizukuObservation {
         val obs = ops.captureObservation(displayId, modeLabel, activePackage, activeComponent, fetchScreenshot)
         if (generation.get() == expectedGen) {
-            lastScreen = obs.parsed
+            lastScreen = CachedUiScreen(obs.parsed, clockMs())
         }
         return obs
     }
 
-    private fun resolveEffectiveDisplay(displayMode: ShizukuDisplayMode): Pair<Int, String>? {
-        val target = activeDisplayId
-        if (target != null && target > 0) return if (isAvailable(target)) target to MODE_VIRTUAL_DISPLAY else null
-        if (displayMode == ShizukuDisplayMode.MAIN_SCREEN || target == 0) return 0 to MODE_MAIN_SCREEN
-        return null
-    }
+    private fun resolveEffectiveDisplay(displayMode: ShizukuDisplayMode): Pair<Int, String>? =
+        when (displayMode) {
+            ShizukuDisplayMode.MAIN_SCREEN -> 0 to MODE_MAIN_SCREEN
+            ShizukuDisplayMode.VIRTUAL_DISPLAY -> {
+                val target = activeDisplayId
+                if (target != null && target > 0 && isAvailable(target)) target to MODE_VIRTUAL_DISPLAY else null
+            }
+        }
 
     private fun isAvailable(displayId: Int): Boolean = displayId == 0 || virtualDisplay.currentDisplayId() == displayId
 
@@ -740,6 +775,7 @@ class ShizukuScreenExecutor(
         private const val LAUNCH_SETTLE_MS = 1_200L
         private const val ACT_SETTLE_MS = 500L
         private const val ACT_FAST_SETTLE_MS = 150L
+        private const val SCREEN_CACHE_TTL_MS = 15_000L
 
         private val COMPONENT_REGEX = Regex("^[A-Za-z0-9_.$]+/[A-Za-z0-9_.$]+$")
         private val VALUE_FLAGS = setOf("--title", "--stop", "--keep", "--for", "--detail", "--last", "--wait")

@@ -40,7 +40,7 @@ internal class ShizukuDisplayOps(
     private val manager: ShizukuManager,
     private val virtualDisplay: ShizukuVirtualDisplay,
     private val device: ShizukuDeviceHelper,
-) {
+) : ShizukuStepOps {
     /** Launches [component] on the main display (Display 0); returns an error message or null on success. */
     suspend fun launchOnMainDisplay(component: String, handoffPackage: String? = null): String? {
         val argv = if (handoffPackage == null) {
@@ -74,13 +74,15 @@ internal class ShizukuDisplayOps(
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             return VirtualDisplayLaunchResult.Failed("virtual_display_requires_android_10")
         }
+        val preExistingVdId = virtualDisplay.currentDisplayId()
         val vdId = virtualDisplay.ensureDisplay()
         if (vdId == null || vdId <= 0) {
             manager.setVirtualDisplayId(null)
             return VirtualDisplayLaunchResult.Failed("virtual_display_creation_failed")
         }
         manager.setVirtualDisplayId(vdId)
-        virtualDisplay.discardFrame(vdId)
+        val samePackageResumed = preExistingVdId == vdId && isPackageResumedOnDisplay(vdId, packageName)
+        virtualDisplay.discardFrame(vdId, preserveFallback = samePackageResumed)
 
         var placed = false
         try {
@@ -113,7 +115,7 @@ internal class ShizukuDisplayOps(
      * NEVER silently falls back a non-zero VirtualDisplay command onto Display 0: if `input -d <vdId>`
      * fails or is unsupported, returns a structured failure with `binderError = VIRTUAL_DISPLAY_INPUT_FAILED`.
      */
-    suspend fun runInputCommand(displayId: Int, vararg subArgs: String): ShizukuExecOutput {
+    override suspend fun runInputCommand(displayId: Int, vararg subArgs: String): ShizukuExecOutput {
         if (displayId > 0) {
             if (virtualDisplay.currentDisplayId() != displayId) {
                 return ShizukuExecOutput(
@@ -154,17 +156,17 @@ internal class ShizukuDisplayOps(
     }
 
     /** Maps a failed [runInputCommand] result to the exact error code (`VIRTUAL_DISPLAY_INPUT_FAILED` vs `INPUT_FAILED`). */
-    fun inputFailureCode(res: ShizukuExecOutput): String =
+    override fun inputFailureCode(res: ShizukuExecOutput): String =
         if (res.binderError == CODE_VD_INPUT_FAILED) CODE_VD_INPUT_FAILED else CODE_INPUT_FAILED
 
     /**
      * Enters [text] on [displayId]:
      * - Safe plain ASCII uses `input text` directly.
-     * - Unicode/CJK/whitespace text snapshots previous clipboard (best-effort), writes via privileged
-     *   [ShizukuManager.setClipboardText] (or verified [ShizukuDeviceHelper.setClipboardText] fallback),
-     *   refuses to fire `KEYCODE_PASTE` unless readback verified, and restores previous clipboard after 250ms.
+     * - Unicode/CJK/whitespace text snapshots previous clipboard through privileged Shizuku first,
+     *   stages via privileged [ShizukuManager.setClipboardText] (or focused-window fallback),
+     *   refuses to fire `KEYCODE_PASTE` unless verified, and restores/clears clipboard after 250ms.
      */
-    suspend fun executeTypeText(displayId: Int, text: String): TypeTextOutcome {
+    override suspend fun executeTypeText(displayId: Int, text: String): TypeTextOutcome {
         if (ShizukuActDsl.isDirectAsciiInputSafe(text)) {
             val res = runInputCommand(displayId, "text", text)
             return if (res.ok) {
@@ -178,7 +180,7 @@ internal class ShizukuDisplayOps(
             }
         }
 
-        val previousClipboard = device.getClipboardText()
+        val previousClipboard = manager.getClipboardText() ?: device.getClipboardText()
         val stagedPrivileged = manager.setClipboardText(text)
         val stagedVerified = stagedPrivileged || device.setClipboardText(text)
         if (!stagedVerified) {
@@ -193,11 +195,10 @@ internal class ShizukuDisplayOps(
         val pasteRes = runInputCommand(displayId, "keyevent", KEYCODE_PASTE.toString())
         if (pasteRes.ok) {
             delay(CLIPBOARD_RESTORE_DELAY_MS)
-            if (previousClipboard != null) {
-                runCatching {
-                    if (!manager.setClipboardText(previousClipboard)) {
-                        device.setClipboardText(previousClipboard)
-                    }
+            val restoreText = previousClipboard.orEmpty()
+            runCatching {
+                if (!manager.setClipboardText(restoreText)) {
+                    device.setClipboardText(restoreText)
                 }
             }
             return TypeTextOutcome(ok = true)
@@ -292,9 +293,21 @@ internal class ShizukuDisplayOps(
                     shotB64 = captureScreenshotBase64(displayId)
                 }
             }
+            if (shotB64 == null) {
+                shotB64 = virtualDisplay.promoteFallbackFrame(displayId)?.let(device::encodeBoundedScreenshot)
+            }
             if (shotB64 == null) parsed = parsed.copy(uiTreeNote = "virtual_display_frame_unavailable")
         }
         return ShizukuObservation(parsed = parsed, screenJson = parsed.toJson(), screenshotBase64 = shotB64)
+    }
+
+    private suspend fun isPackageResumedOnDisplay(displayId: Int, packageName: String): Boolean {
+        val dumpsys = manager.exec(
+            argv = listOf("dumpsys", "activity", "activities", packageName),
+            timeoutMs = DUMPSYS_TIMEOUT_MS,
+            idempotent = true,
+        )
+        return dumpsys.ok && displayPlacementError(dumpsys.stdout, displayId, packageName) == null
     }
 
     private suspend fun verifyDisplayPlacement(displayId: Int, packageName: String): String? {

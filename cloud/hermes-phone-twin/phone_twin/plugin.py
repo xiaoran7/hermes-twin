@@ -129,6 +129,14 @@ def register(ctx) -> None:
                 _watcher = Watcher(root, store, ntfy=ntfy_cfg)
                 _watcher.start()
                 log.info("phone-twin: watching Bot Chats and cron runs (ntfy=%s)", ntfy_cfg.base_url)
+            elif ntfy_cfg.override_device_server:
+                current_ntfy = getattr(_watcher, "ntfy", None)
+                if current_ntfy is None or not current_ntfy.override_device_server:
+                    _watcher.ntfy = ntfy_cfg
+                    watcher_store = getattr(_watcher, "store", None)
+                    if watcher_store is not None:
+                        watcher_store._allowed_origin = ntfy_cfg.base_url
+                    log.info("phone-twin: updated watcher ntfy override (%s)", ntfy_cfg.base_url)
 
     def cleanup() -> None:
         global _watcher, _watcher_refs

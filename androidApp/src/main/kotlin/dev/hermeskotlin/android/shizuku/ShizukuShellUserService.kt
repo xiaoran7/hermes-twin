@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.ContextWrapper
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.os.Build
@@ -18,9 +19,11 @@ import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
+import java.util.Collections
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import java.util.zip.GZIPOutputStream
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -33,17 +36,21 @@ import kotlin.system.exitProcess
  * 1. NEVER invokes a shell (`sh -c`). Enforces a strict UI-automation binary allowlist
  *    (`am`, `input`, `uiautomator`, `monkey`, `dumpsys`, `wm`, `cmd` with read-only `cmd package`
  *    subcommands) via [ProcessBuilder].
- * 2. Immediately closes child stdin (`process.outputStream`) and drains stdout/stderr concurrently
- *    with bounded caps so child processes cannot block or deadlock.
+ * 2. Immediately closes child stdin (`process.outputStream`), drains stdout/stderr concurrently
+ *    with bounded caps, and tracks active child [java.lang.Process] instances so [destroy] kills them.
  * 3. Keeps every Binder return payload strictly well below Android's 1 MiB Binder buffer:
  *    - `exec()` caps combined stdout+stderr to `<= 120_000` chars.
- *    - `screencap()` caps raw read at `24 MiB` (QHD+) and transcodes to JPEG `<= 350 KB`.
- *    - `dumpUiXml()` uses a PID-scoped file deleted before/after and returns gzipped XML `<= 350 KB`.
+ *    - `screencap()` caps raw read at `24 MiB` (QHD+) and transcodes to full-resolution JPEG `<= 512 KB`
+ *      first (preserving 1:1 tap coordinates), downscaling only if quality `22` still exceeds `512 KB`.
+ *    - `dumpUiXml()` uses a PID-scoped file deleted before/after and returns gzipped XML `<= 512 KB`.
  */
 @Keep
 class ShizukuShellUserService : IShizukuShellService.Stub {
 
     private val appContext: Context?
+    private val activeProcesses: MutableSet<java.lang.Process> = Collections.synchronizedSet(HashSet())
+    private val destroying = AtomicBoolean(false)
+    private val clipboardContext: Context? by lazy { appContext?.let(::resolveClipboardContext) }
 
     @Keep
     constructor() : super() {
@@ -56,6 +63,11 @@ class ShizukuShellUserService : IShizukuShellService.Stub {
     }
 
     override fun destroy() {
+        destroying.set(true)
+        val snapshot = synchronized(activeProcesses) { activeProcesses.toList() }
+        for (proc in snapshot) {
+            runCatching { proc.destroyForcibly() }
+        }
         exitProcess(0)
     }
 
@@ -184,43 +196,93 @@ class ShizukuShellUserService : IShizukuShellService.Stub {
 
     override fun setClipboardText(text: String?): Boolean {
         if (text == null || text.length > MAX_CLIPBOARD_CHARS) return false
-        val ctx = appContext ?: return false
+        val ctx = clipboardContext ?: return false
 
-        fun writeAndVerify(): Boolean = runCatching {
-            val cm = ctx.getSystemService(ClipboardManager::class.java) ?: return@runCatching false
-            val clip = ClipData.newPlainText("hermes_input", text)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                clip.description.extras = PersistableBundle().apply {
-                    putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+        return runOnMainLooper(false) {
+            runCatching {
+                val cm = ctx.getSystemService(ClipboardManager::class.java) ?: return@runCatching false
+                if (text.isEmpty() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    cm.clearPrimaryClip()
+                    return@runCatching readPrimaryClipText(ctx, cm).isNullOrEmpty()
                 }
-            }
-            cm.setPrimaryClip(clip)
-            val readback = cm.primaryClip
-                ?.takeIf { it.itemCount > 0 }
-                ?.getItemAt(0)
-                ?.let { item -> (item.text ?: item.coerceToText(ctx))?.toString() }
-            readback == text
-        }.onFailure { e ->
-            safeLogWarn("Privileged setClipboardText failed", e)
-        }.getOrDefault(false)
+                val clip = ClipData.newPlainText("hermes_input", text)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    clip.description.extras = PersistableBundle().apply {
+                        putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+                    }
+                }
+                cm.setPrimaryClip(clip)
+                val primary = runCatching { cm.primaryClip }.getOrNull()
+                if (primary == null) {
+                    // Root (UID 0) may succeed on setPrimaryClip while primaryClip returns null due to READ_CLIPBOARD_IN_BACKGROUND.
+                    Process.myUid() == 0
+                } else if (primary.itemCount > 0) {
+                    val readback = primary.getItemAt(0)
+                        ?.let { item -> (item.text ?: item.coerceToText(ctx))?.toString() }
+                    readback == text
+                } else {
+                    text.isEmpty()
+                }
+            }.onFailure { e ->
+                safeLogWarn("Privileged setClipboardText failed", e)
+            }.getOrDefault(false)
+        }
+    }
 
+    override fun getClipboardText(): String? {
+        val ctx = clipboardContext ?: return null
+        return runOnMainLooper(null) {
+            runCatching {
+                val cm = ctx.getSystemService(ClipboardManager::class.java) ?: return@runCatching null
+                readPrimaryClipText(ctx, cm)?.take(MAX_CLIPBOARD_CHARS)
+            }.onFailure { e ->
+                safeLogWarn("Privileged getClipboardText failed", e)
+            }.getOrNull()
+        }
+    }
+
+    private fun readPrimaryClipText(ctx: Context, cm: ClipboardManager): String? =
+        cm.primaryClip
+            ?.takeIf { it.itemCount > 0 }
+            ?.getItemAt(0)
+            ?.let { item -> (item.text ?: item.coerceToText(ctx))?.toString() }
+
+    private fun <T> runOnMainLooper(default: T, block: () -> T): T {
         val mainLooper = Looper.getMainLooper()
         if (mainLooper == null || Looper.myLooper() === mainLooper) {
-            return writeAndVerify()
+            return block()
         }
-        val result = AtomicBoolean(false)
+        val result = AtomicReference(default)
         val latch = CountDownLatch(1)
         val posted = Handler(mainLooper).post {
             try {
-                result.set(writeAndVerify())
+                result.set(block())
             } finally {
                 latch.countDown()
             }
         }
-        if (!posted) return false
-        return runCatching { latch.await(CLIPBOARD_MAIN_TIMEOUT_MS, TimeUnit.MILLISECONDS) }
-            .getOrDefault(false) && result.get()
+        if (!posted) return default
+        val completed = runCatching { latch.await(CLIPBOARD_MAIN_TIMEOUT_MS, TimeUnit.MILLISECONDS) }
+            .getOrDefault(false)
+        return if (completed) result.get() else default
     }
+
+    private fun resolveClipboardContext(base: Context): Context =
+        when (Process.myUid()) {
+            Process.SHELL_UID -> runCatching {
+                base.createPackageContext(SHELL_PACKAGE, 0)
+            }.getOrElse {
+                packageContextWrapper(base, SHELL_PACKAGE)
+            }
+            0 -> packageContextWrapper(base, ROOT_PACKAGE)
+            else -> base
+        }
+
+    private fun packageContextWrapper(base: Context, pkg: String): Context =
+        object : ContextWrapper(base) {
+            override fun getPackageName(): String = pkg
+            override fun getOpPackageName(): String = pkg
+        }
 
     private data class ProcessRunResult(
         val exitCode: Int,
@@ -237,38 +299,49 @@ class ShizukuShellUserService : IShizukuShellService.Stub {
         maxStderrBytes: Int,
     ): ProcessRunResult {
         val process = ProcessBuilder(args).start()
-        // Close stdin immediately so commands that probe stdin never hang waiting for EOF.
-        runCatching { process.outputStream.close() }
+        activeProcesses.add(process)
+        try {
+            if (destroying.get()) {
+                terminateProcess(process)
+            }
+            // Close stdin immediately so commands that probe stdin never hang waiting for EOF.
+            runCatching { process.outputStream.close() }
 
-        val stdoutCapture = BoundedStreamCapture(maxStdoutBytes)
-        val stderrCapture = BoundedStreamCapture(maxStderrBytes)
+            val stdoutCapture = BoundedStreamCapture(maxStdoutBytes)
+            val stderrCapture = BoundedStreamCapture(maxStderrBytes)
 
-        val outThread = Thread({ stdoutCapture.drain(process.inputStream) }, "ht-shizuku-out").apply {
-            isDaemon = true
-            start()
+            val outThread = Thread({ stdoutCapture.drain(process.inputStream) }, "ht-shizuku-out").apply {
+                isDaemon = true
+                start()
+            }
+            val errThread = Thread({ stderrCapture.drain(process.errorStream) }, "ht-shizuku-err").apply {
+                isDaemon = true
+                start()
+            }
+
+            val finished = process.waitFor(timeoutMs, TimeUnit.MILLISECONDS)
+            val timedOut = !finished
+            if (timedOut) {
+                terminateProcess(process)
+            }
+
+            outThread.join(STREAM_JOIN_MS)
+            errThread.join(STREAM_JOIN_MS)
+
+            val exitCode = if (timedOut) -1 else runCatching { process.exitValue() }.getOrDefault(-1)
+            return ProcessRunResult(
+                exitCode = exitCode,
+                stdout = stdoutCapture.toByteArray(),
+                stderr = stderrCapture.toByteArray(),
+                stdoutTruncated = stdoutCapture.truncated,
+                timedOut = timedOut,
+            )
+        } finally {
+            activeProcesses.remove(process)
+            if (process.isAlive) {
+                terminateProcess(process)
+            }
         }
-        val errThread = Thread({ stderrCapture.drain(process.errorStream) }, "ht-shizuku-err").apply {
-            isDaemon = true
-            start()
-        }
-
-        val finished = process.waitFor(timeoutMs, TimeUnit.MILLISECONDS)
-        val timedOut = !finished
-        if (timedOut) {
-            terminateProcess(process)
-        }
-
-        outThread.join(STREAM_JOIN_MS)
-        errThread.join(STREAM_JOIN_MS)
-
-        val exitCode = if (timedOut) -1 else runCatching { process.exitValue() }.getOrDefault(-1)
-        return ProcessRunResult(
-            exitCode = exitCode,
-            stdout = stdoutCapture.toByteArray(),
-            stderr = stderrCapture.toByteArray(),
-            stdoutTruncated = stdoutCapture.truncated,
-            timedOut = timedOut,
-        )
     }
 
     private fun validateAndNormalizeArgv(argv: Array<String>?): List<String>? {
@@ -333,7 +406,8 @@ class ShizukuShellUserService : IShizukuShellService.Stub {
             ?: return ByteArray(0)
         var scaled: Bitmap? = null
         return try {
-            for (maxEdge in intArrayOf(MAX_TRANSCODE_EDGE_PX, FALLBACK_TRANSCODE_EDGE_PX)) {
+            // Preserve native pixel dimensions first so main-screen visual coordinates match `input tap` 1:1.
+            for (maxEdge in intArrayOf(Int.MAX_VALUE, MAX_TRANSCODE_EDGE_PX, FALLBACK_TRANSCODE_EDGE_PX)) {
                 scaled?.takeIf { it !== decoded }?.let { runCatching { it.recycle() } }
                 scaled = null
                 val edge = max(decoded.width, decoded.height)
@@ -345,7 +419,7 @@ class ShizukuShellUserService : IShizukuShellService.Stub {
                 } else {
                     decoded
                 }
-                for (quality in intArrayOf(75, 58, 42)) {
+                for (quality in intArrayOf(75, 60, 45, 32, 22)) {
                     val out = ByteArrayOutputStream(96 * 1024)
                     target.compress(Bitmap.CompressFormat.JPEG, quality, out)
                     val bytes = out.toByteArray()
@@ -418,6 +492,8 @@ class ShizukuShellUserService : IShizukuShellService.Stub {
 
     companion object {
         private const val TAG = "ShizukuShellService"
+        private const val SHELL_PACKAGE = "com.android.shell"
+        private const val ROOT_PACKAGE = "root"
         private const val SYSTEM_BIN_PREFIX = "/system/bin/"
         private const val MAX_ARGS = 64
         private const val MAX_ARG_CHARS = 4_096
@@ -437,7 +513,7 @@ class ShizukuShellUserService : IShizukuShellService.Stub {
         private const val MAX_SCREENCAP_ERR_BYTES = 16 * 1024
         private const val MAX_UI_DUMP_LOG_BYTES = 64 * 1024
         private const val MAX_UI_XML_RAW_BYTES = 4 * 1024 * 1024
-        private const val MAX_BINDER_PAYLOAD_BYTES = 350 * 1024
+        private const val MAX_BINDER_PAYLOAD_BYTES = 512 * 1024
         private const val MAX_TRANSCODE_EDGE_PX = 1080
         private const val FALLBACK_TRANSCODE_EDGE_PX = 720
 

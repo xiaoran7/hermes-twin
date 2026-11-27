@@ -32,6 +32,7 @@ class ShizukuVirtualDisplay(
     private var imageReader: ImageReader? = null
     private var virtualDisplay: VirtualDisplay? = null
     private var lastCapturedJpeg: ByteArray? = null
+    private var fallbackCapturedJpeg: ByteArray? = null
 
     /** Returns the active display ID if valid, or null when no virtual display is open. */
     fun currentDisplayId(): Int? = synchronized(lock) {
@@ -71,6 +72,7 @@ class ShizukuVirtualDisplay(
                 imageReader = reader
                 virtualDisplay = created
                 lastCapturedJpeg = null
+                fallbackCapturedJpeg = null
                 created.display.displayId
             }
         } catch (e: Exception) {
@@ -87,12 +89,16 @@ class ShizukuVirtualDisplay(
      * [lastCapturedJpeg] from the last rendered frame (or null if no frame has ever been rendered).
      */
     fun captureJpeg(displayId: Int): ByteArray? = synchronized(lock) {
+        captureJpegLocked(displayId)
+    }
+
+    private fun captureJpegLocked(displayId: Int): ByteArray? {
         if (currentDisplayId() != displayId) return null
         val reader = imageReader ?: return null
         val image = runCatching { reader.acquireLatestImage() }.getOrNull()
             ?: return lastCapturedJpeg?.copyOf()
         var frameBitmap: Bitmap? = null
-        try {
+        return try {
             val plane = image.planes.firstOrNull() ?: return lastCapturedJpeg?.copyOf()
             val buffer = plane.buffer ?: return lastCapturedJpeg?.copyOf()
             buffer.rewind()
@@ -123,6 +129,7 @@ class ShizukuVirtualDisplay(
             val encoded = ShizukuDeviceHelper.compressBoundedJpeg(bitmap)
             if (encoded != null) {
                 lastCapturedJpeg = encoded
+                fallbackCapturedJpeg = null
                 encoded.copyOf()
             } else {
                 lastCapturedJpeg?.copyOf()
@@ -136,12 +143,35 @@ class ShizukuVirtualDisplay(
         }
     }
 
-    /** Drop the previous app's image before asking Android to launch onto an existing display. */
-    fun discardFrame(displayId: Int) = synchronized(lock) {
+    /**
+     * Prepares the frame buffer before launching onto an existing display:
+     * - When [preserveFallback] is false (different package), drops the previous app's cached image.
+     * - When [preserveFallback] is true (relaunching the already-resumed package), stages the latest
+     *   captured image in [fallbackCapturedJpeg] so a new frame wins if rendered, while static screens
+     *   can promote the fallback instead of failing with `VIRTUAL_DISPLAY_FRAME_UNAVAILABLE`.
+     */
+    fun discardFrame(displayId: Int, preserveFallback: Boolean = false) = synchronized(lock) {
         if (currentDisplayId() == displayId) {
-            lastCapturedJpeg = null
-            runCatching { imageReader?.acquireLatestImage()?.close() }
+            if (preserveFallback) {
+                fallbackCapturedJpeg = captureJpegLocked(displayId) ?: fallbackCapturedJpeg
+                lastCapturedJpeg = null
+            } else {
+                lastCapturedJpeg = null
+                fallbackCapturedJpeg = null
+                runCatching { imageReader?.acquireLatestImage()?.close() }
+            }
         }
+    }
+
+    /** Restores [fallbackCapturedJpeg] when a same-package relaunch produced no new SurfaceFlinger buffer. */
+    fun promoteFallbackFrame(displayId: Int): ByteArray? = synchronized(lock) {
+        if (currentDisplayId() != displayId) return null
+        val active = lastCapturedJpeg
+        if (active != null) return active.copyOf()
+        val fallback = fallbackCapturedJpeg ?: return null
+        lastCapturedJpeg = fallback
+        fallbackCapturedJpeg = null
+        fallback.copyOf()
     }
 
     /** Releases the [VirtualDisplay], closes its [ImageReader] surface, and clears cached frames. */
@@ -155,6 +185,7 @@ class ShizukuVirtualDisplay(
         virtualDisplay = null
         imageReader = null
         lastCapturedJpeg = null
+        fallbackCapturedJpeg = null
     }
 
     private fun safeLogWarn(message: String, tr: Throwable? = null) {

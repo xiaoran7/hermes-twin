@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.SystemClock
 import android.util.Log
 import dev.hermeskotlin.core.network.HermesJson
+import dev.hermeskotlin.core.vscreen.VScreenBackendMode
 import dev.hermeskotlin.core.vscreen.VScreenConfig
 import dev.hermeskotlin.core.vscreen.VScreenController
 import dev.hermeskotlin.core.vscreen.VScreenWakeEvent
@@ -70,6 +71,10 @@ class VScreenEventReceiver : BroadcastReceiver() {
             try {
                 withTimeoutOrNull(LOCAL_RECORD_BUDGET_MS) {
                     val cfg = controller.awaitConfigLoaded()
+                    if (cfg.backendMode != VScreenBackendMode.EXTERNAL_AGENT_VSCREEN || !cfg.eventTargetConfigured) {
+                        Log.w(TAG, "Ignoring VScreen broadcast: external Agent-VScreen event target not active")
+                        return@withTimeoutOrNull
+                    }
                     val expectedSecret = cfg.eventSecret.trim()
                     val secretVerified = if (expectedSecret.isNotEmpty()) {
                         if (!constantTimeEquals(expectedSecret, providedSecret)) {
@@ -80,8 +85,16 @@ class VScreenEventReceiver : BroadcastReceiver() {
                     } else {
                         false
                     }
-                    val verified = senderVerifiedByPackage || secretVerified
-                    val local = controller.recordWakeEventLocal(event, verified = verified)
+                    val verified = if (expectedSecret.isNotEmpty()) {
+                        secretVerified && (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE || senderVerifiedByPackage)
+                    } else {
+                        senderVerifiedByPackage
+                    }
+                    if (!verified) {
+                        Log.w(TAG, "Rejecting unverified VScreen broadcast seq=${event.seq} (API < 34 requires eventSecret)")
+                        return@withTimeoutOrNull
+                    }
+                    val local = controller.recordWakeEventLocal(event, verified = true)
                     if (!local.deduplicated) {
                         eventToRelay = local.event
                     }

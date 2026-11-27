@@ -260,14 +260,29 @@ class TwinAlarmScheduler(
             applyAll(ctx, bounded)
         }
 
-        /** Arms up to [MAX_ARMED_ALARMS] nearest future items; used by [replaceAll] and [TwinBootReceiver]. */
+        /** Arms up to [MAX_ARMED_ALARMS] nearest future (and missed pre-start) items; used by [replaceAll] and [TwinBootReceiver]. */
         @SuppressLint("ScheduleExactAlarm") // Guarded explicitly via canExact() + SecurityException fallback.
         fun applyAll(ctx: Context, items: List<Item> = load(ctx)): Boolean = synchronized(alarmLock) {
             val am = ctx.getSystemService(Context.ALARM_SERVICE) as AlarmManager
             val now = System.currentTimeMillis()
             val exact = canExact(ctx)
+            val fired = loadFiredLocked(ctx, now)
             val upcoming = items
-                .filter { it.atMs > now }
+                .mapNotNull { item ->
+                    val alreadyFired = fired.any { rec ->
+                        rec.id == item.id &&
+                            (rec.eventStartMs == 0L || item.eventStartMs == 0L || rec.eventStartMs == item.eventStartMs)
+                    }
+                    if (alreadyFired) return@mapNotNull null
+                    when {
+                        item.atMs > now -> item
+                        now < item.eventStartMs -> {
+                            val catchUpAt = maxOf(now + 1_000L, minOf(now + 5_000L, item.eventStartMs))
+                            item.copy(atMs = catchUpAt)
+                        }
+                        else -> null
+                    }
+                }
                 .sortedBy { it.atMs }
                 .take(MAX_ARMED_ALARMS)
             for (item in upcoming) {

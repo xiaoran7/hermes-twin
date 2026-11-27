@@ -323,4 +323,90 @@ class AgentHubTranscriptFoldTest {
         val lastAssistant = assertIs<FoldedTranscriptItem.Assistant>(streamed.items.last())
         assertEquals(AgentHubTranscriptFold.MAX_STREAM_BUFFER_CHARS, lastAssistant.text.length)
     }
+
+    @Test
+    fun handlesLiveUnderscoreInterventionsFiltersForeignSessionEventsAndClearsStalePending() {
+        val fold = AgentHubTranscriptFold(expectedHubSessionId = "sess-current")
+
+        // Foreign runner-level event for another session advances lastSeq but does NOT pollute items or pending.
+        val afterForeign = fold.apply(
+            listOf(
+                AgentHubEvent(
+                    seq = 10,
+                    kind = "approval_requested",
+                    requestId = "apr-foreign",
+                    title = "Foreign approval",
+                    command = "rm -rf /tmp/foreign",
+                    hubSessionId = "sess-other",
+                ),
+            ),
+        )
+        assertEquals(10L, afterForeign.lastSeq)
+        assertTrue(afterForeign.pendingInterventions.isEmpty())
+        assertTrue(afterForeign.items.isEmpty())
+
+        // Live underscore events for the current session open and resolve interventions cleanly.
+        val afterOpen = fold.apply(
+            listOf(
+                AgentHubEvent(
+                    seq = 11,
+                    kind = "approval_requested",
+                    requestId = "apr-own-1",
+                    title = "Run deploy",
+                    command = "./deploy.sh",
+                    hubSessionId = "sess-current",
+                ),
+                AgentHubEvent(
+                    seq = 12,
+                    kind = "question_requested",
+                    requestId = "q-own-2",
+                    title = "Region",
+                    text = "Pick region",
+                    options = listOf("us", "ap"),
+                    hubSessionId = "sess-current",
+                ),
+            ),
+        )
+        assertEquals(2, afterOpen.pendingInterventions.size)
+        assertEquals("./deploy.sh", afterOpen.pendingInterventions[0].command)
+        assertEquals(InterventionKind.Question, afterOpen.pendingInterventions[1].kind)
+        assertEquals("Pick region", afterOpen.pendingInterventions[1].detail)
+
+        val afterQuestionResolved = fold.apply(
+            AgentHubEvent(seq = 13, kind = "question_resolved", requestId = "q-own-2"),
+        )
+        assertEquals(1, afterQuestionResolved.pendingInterventions.size)
+        assertEquals("apr-own-1", afterQuestionResolved.pendingInterventions.single().requestId)
+
+        // turn_completed clears stale unresolved interventions.
+        val afterTurnCompleted = fold.apply(
+            AgentHubEvent(seq = 14, kind = "turn_completed"),
+        )
+        assertTrue(afterTurnCompleted.pendingInterventions.isEmpty())
+
+        // host_lost also clears stale unresolved interventions and marks system notice as error.
+        fold.apply(
+            AgentHubEvent(seq = 15, kind = "approval_requested", requestId = "apr-own-3", title = "Shell"),
+        )
+        assertEquals(1, fold.snapshot().pendingInterventions.size)
+        val afterHostLost = fold.apply(
+            AgentHubEvent(seq = 16, kind = "host_lost", text = "Workstation disconnected"),
+        )
+        assertTrue(afterHostLost.pendingInterventions.isEmpty())
+        val errNotice = assertIs<FoldedTranscriptItem.System>(afterHostLost.items.last())
+        assertTrue(errNotice.isError)
+    }
+
+    @Test
+    fun blankSubagentIdFallsBackToSeqKeyWithoutDuplicateLazyColumnKeys() {
+        val state = AgentHubTranscriptFold.foldAll(
+            listOf(
+                AgentHubEvent(seq = 1, kind = "subagent_started", subagentId = "", title = "Worker A"),
+                AgentHubEvent(seq = 2, kind = "subagent_started", subagentId = "   ", title = "Worker B"),
+            ),
+        )
+        assertEquals(2, state.items.size)
+        assertEquals("subagent-1", state.items[0].id)
+        assertEquals("subagent-2", state.items[1].id)
+    }
 }

@@ -74,9 +74,9 @@ class AgentHubRepository(
     private val sessionTrackers = linkedMapOf<String, SessionTracker>()
     private var activeSessionKey: String? = null
 
-    private class SessionTracker {
+    private class SessionTracker(hubSessionId: String) {
         val mutex = Mutex()
-        val fold = AgentHubTranscriptFold()
+        val fold = AgentHubTranscriptFold(expectedHubSessionId = hubSessionId)
         val state = MutableStateFlow(AgentHubTranscriptState())
         var cursor: Long = 0L
     }
@@ -224,6 +224,7 @@ class AgentHubRepository(
         sessionEpoch++
         snapshotGate.withLock {
             inFlightSnapshot = null
+            _isRefreshingSnapshot.value = false
         }
         _snapshot.value = AgentHubSnapshot()
         _lastSnapshotError.value = null
@@ -336,9 +337,9 @@ class AgentHubRepository(
             it.runnerId == rawDetail.runnerId && it.hubSessionId == rawDetail.hubSessionId
         }
         val resolvedGeneration = when {
-            rawDetail.hostGeneration > 0L -> rawDetail.hostGeneration
-            (existingSession?.hostGeneration ?: 0L) > 0L -> existingSession!!.hostGeneration
-            else -> current.runnerFor(rawDetail.runnerId)?.hostGeneration ?: 0L
+            rawDetail.hostGeneration.isNotBlank() -> rawDetail.hostGeneration
+            !existingSession?.hostGeneration.isNullOrBlank() -> existingSession.hostGeneration
+            else -> current.runnerFor(rawDetail.runnerId)?.hostGeneration.orEmpty()
         }
         val detail = if (resolvedGeneration != rawDetail.hostGeneration) {
             rawDetail.copy(hostGeneration = resolvedGeneration)
@@ -379,16 +380,18 @@ class AgentHubRepository(
         return tracker.mutex.withLock {
             val currentConfig = config.value
             var pagesFetched = 0
+            var truncatedRetried = false
             while (pagesFetched < MAX_PAGES_PER_POLL) {
                 if (sessionEpoch != epochAtStart) {
                     return@withLock Result.success(tracker.state.value)
                 }
+                val requestedAfter = tracker.cursor
                 val pageResult = runCancellable {
                     client.fetchEventsPage(
                         config = currentConfig,
                         runnerId = runnerId,
                         hubId = hubId,
-                        after = tracker.cursor,
+                        after = requestedAfter,
                         limit = limit,
                     )
                 }
@@ -401,6 +404,15 @@ class AgentHubRepository(
                 }
                 if (page.truncated) {
                     tracker.fold.reset()
+                    tracker.cursor = 0L
+                    if (page.events.isEmpty()) {
+                        tracker.state.value = tracker.fold.snapshot()
+                        if (!truncatedRetried && requestedAfter > 0L) {
+                            truncatedRetried = true
+                            continue
+                        }
+                        break
+                    }
                 }
                 val folded = tracker.fold.apply(page.events)
                 val nextCursor = maxOf(page.nextAfter, folded.lastSeq)
@@ -431,13 +443,13 @@ class AgentHubRepository(
         runnerId: String,
         hubId: String,
         text: String,
-        hostGeneration: Long = 0L,
+        hostGeneration: String = "",
         clientCmdId: String = newClientCmdId(),
     ): Result<AgentHubCommandResult> {
         val epochAtStart = sessionEpoch
         val currentConfig = config.value
-        val resolvedGen = resolveHostGeneration(runnerId, hubId, hostGeneration)
         val result = runCancellable {
+            val resolvedGen = resolveHostGeneration(currentConfig, runnerId, hubId, hostGeneration, epochAtStart)
             client.sendPrompt(currentConfig, runnerId, hubId, text, clientCmdId, resolvedGen)
         }
         result.onFailure { handleUnauthorizedIfNeeded(it, currentConfig, epochAtStart) }
@@ -453,13 +465,13 @@ class AgentHubRepository(
         hubId: String,
         requestId: String,
         decision: String,
-        hostGeneration: Long = 0L,
+        hostGeneration: String = "",
         clientCmdId: String = newClientCmdId(),
     ): Result<AgentHubCommandResult> {
         val epochAtStart = sessionEpoch
         val currentConfig = config.value
-        val resolvedGen = resolveHostGeneration(runnerId, hubId, hostGeneration)
         val result = runCancellable {
+            val resolvedGen = resolveHostGeneration(currentConfig, runnerId, hubId, hostGeneration, epochAtStart)
             client.respondApproval(currentConfig, runnerId, hubId, requestId, decision, clientCmdId, resolvedGen)
         }
         result.onFailure { handleUnauthorizedIfNeeded(it, currentConfig, epochAtStart) }
@@ -475,13 +487,13 @@ class AgentHubRepository(
         hubId: String,
         requestId: String,
         answer: String,
-        hostGeneration: Long = 0L,
+        hostGeneration: String = "",
         clientCmdId: String = newClientCmdId(),
     ): Result<AgentHubCommandResult> {
         val epochAtStart = sessionEpoch
         val currentConfig = config.value
-        val resolvedGen = resolveHostGeneration(runnerId, hubId, hostGeneration)
         val result = runCancellable {
+            val resolvedGen = resolveHostGeneration(currentConfig, runnerId, hubId, hostGeneration, epochAtStart)
             client.answerQuestion(currentConfig, runnerId, hubId, requestId, answer, clientCmdId, resolvedGen)
         }
         result.onFailure { handleUnauthorizedIfNeeded(it, currentConfig, epochAtStart) }
@@ -495,13 +507,13 @@ class AgentHubRepository(
     suspend fun interruptTurn(
         runnerId: String,
         hubId: String,
-        hostGeneration: Long = 0L,
+        hostGeneration: String = "",
         clientCmdId: String = newClientCmdId(),
     ): Result<AgentHubCommandResult> {
         val epochAtStart = sessionEpoch
         val currentConfig = config.value
-        val resolvedGen = resolveHostGeneration(runnerId, hubId, hostGeneration)
         val result = runCancellable {
+            val resolvedGen = resolveHostGeneration(currentConfig, runnerId, hubId, hostGeneration, epochAtStart)
             client.interruptTurn(currentConfig, runnerId, hubId, clientCmdId, resolvedGen)
         }
         result.onFailure { handleUnauthorizedIfNeeded(it, currentConfig, epochAtStart) }
@@ -511,15 +523,61 @@ class AgentHubRepository(
         return result
     }
 
-    private fun resolveHostGeneration(runnerId: String, hubId: String, explicit: Long): Long {
-        if (explicit > 0L) return explicit
+    private suspend fun resolveHostGeneration(
+        currentConfig: AgentHubConfig,
+        runnerId: String,
+        hubId: String,
+        explicit: String,
+        epochAtStart: Long,
+    ): String {
+        val cleanExplicit = sanitizeAgentHubHostGeneration(explicit)
+        if (cleanExplicit.isNotEmpty()) return cleanExplicit
         val snap = _snapshot.value
         val sessionGen = snap.sessions
             .firstOrNull { it.runnerId == runnerId && it.hubSessionId == hubId }
             ?.hostGeneration
-            ?: 0L
-        if (sessionGen > 0L) return sessionGen
-        return snap.runnerFor(runnerId)?.hostGeneration ?: 0L
+            ?.let(::sanitizeAgentHubHostGeneration)
+            .orEmpty()
+        if (sessionGen.isNotEmpty()) return sessionGen
+        val runnerGen = snap.runnerFor(runnerId)
+            ?.hostGeneration
+            ?.let(::sanitizeAgentHubHostGeneration)
+            .orEmpty()
+        if (runnerGen.isNotEmpty()) return runnerGen
+
+        val detail = try {
+            client.fetchSession(currentConfig, runnerId, hubId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: AgentHubException.NotConfigured) {
+            throw e
+        } catch (e: AgentHubException.InvalidUrl) {
+            throw e
+        } catch (e: AgentHubException.InsecureTransport) {
+            throw e
+        } catch (e: AgentHubException.Authentication) {
+            throw e
+        } catch (e: AgentHubException.CloudflareAccessBlocked) {
+            throw e
+        } catch (_: Exception) {
+            return ""
+        }
+        val fetchedGen = sanitizeAgentHubHostGeneration(detail.hostGeneration)
+        if (fetchedGen.isNotEmpty() && sessionEpoch == epochAtStart) {
+            val latestSnap = _snapshot.value
+            if (latestSnap.sessions.any { it.runnerId == detail.runnerId && it.hubSessionId == detail.hubSessionId }) {
+                _snapshot.value = latestSnap.copy(
+                    sessions = latestSnap.sessions.map { existing ->
+                        if (existing.runnerId == detail.runnerId && existing.hubSessionId == detail.hubSessionId) {
+                            detail.copy(hostGeneration = fetchedGen)
+                        } else {
+                            existing
+                        }
+                    },
+                )
+            }
+        }
+        return fetchedGen
     }
 
     private suspend fun executeLeaderSnapshotFetch(
@@ -553,9 +611,9 @@ class AgentHubRepository(
                 snapshotGate.withLock {
                     if (inFlightSnapshot === deferred) {
                         inFlightSnapshot = null
+                        _isRefreshingSnapshot.value = false
                     }
                 }
-                _isRefreshingSnapshot.value = false
             }
         }
     }
@@ -616,7 +674,7 @@ class AgentHubRepository(
                 sessionTrackers[key] = existing
                 return@withLock existing
             }
-            val created = SessionTracker()
+            val created = SessionTracker(hubId)
             sessionTrackers[key] = created
             evictExcessTrackersLocked(protectedKey = key)
             created

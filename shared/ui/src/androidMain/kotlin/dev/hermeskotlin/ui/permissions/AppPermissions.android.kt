@@ -42,7 +42,12 @@ actual fun rememberAppPermissions(): AppPermissions {
 
     val runtimeLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
-    ) { refreshTick++ }
+    ) { result ->
+        if (result.isNotEmpty()) {
+            recordAsked(prefs, result.keys)
+        }
+        refreshTick++
+    }
 
     return remember(context, prefs, refreshTick, dismissed, runtimeLauncher) {
         val snap = readSnapshot(context)
@@ -62,7 +67,9 @@ actual fun rememberAppPermissions(): AppPermissions {
                     ) {
                         add(Manifest.permission.POST_NOTIFICATIONS)
                     }
-                    addAll(missingStoragePermissions(context))
+                    if (!snap.storageMedia) {
+                        addAll(missingStoragePermissions(context))
+                    }
                 }
                 if (missing.isEmpty()) {
                     if (!snap.postNotifications) openAppNotificationSettings(context)
@@ -70,7 +77,6 @@ actual fun rememberAppPermissions(): AppPermissions {
                 }
                 val askable = missing.filter { canShowRuntimePrompt(context, prefs, it) }
                 if (askable.isNotEmpty()) {
-                    recordAsked(prefs, askable)
                     runtimeLauncher.launch(askable.toTypedArray())
                 } else if (!snap.postNotifications) {
                     openAppNotificationSettings(context)
@@ -83,7 +89,6 @@ actual fun rememberAppPermissions(): AppPermissions {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     val perm = Manifest.permission.POST_NOTIFICATIONS
                     if (!isGranted(context, perm) && canShowRuntimePrompt(context, prefs, perm)) {
-                        recordAsked(prefs, listOf(perm))
                         runtimeLauncher.launch(arrayOf(perm))
                         return
                     }
@@ -95,7 +100,6 @@ actual fun rememberAppPermissions(): AppPermissions {
                 val missing = missingStoragePermissions(context)
                 val askable = missing.filter { canShowRuntimePrompt(context, prefs, it) }
                 if (askable.isNotEmpty()) {
-                    recordAsked(prefs, askable)
                     runtimeLauncher.launch(askable.toTypedArray())
                 } else {
                     openAppDetailsSettings(context)
@@ -165,6 +169,18 @@ private fun readSnapshot(context: Context): AppPermissionsSnapshot {
 }
 
 private fun missingStoragePermissions(context: Context): List<String> = when {
+    Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> buildList {
+        val hasVisual = isGranted(context, Manifest.permission.READ_MEDIA_IMAGES) ||
+            isGranted(context, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
+        if (!hasVisual) {
+            add(Manifest.permission.READ_MEDIA_IMAGES)
+            add(Manifest.permission.READ_MEDIA_VIDEO)
+            add(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
+        }
+        if (!isGranted(context, Manifest.permission.READ_MEDIA_AUDIO)) {
+            add(Manifest.permission.READ_MEDIA_AUDIO)
+        }
+    }
     Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> listOf(
         Manifest.permission.READ_MEDIA_IMAGES,
         Manifest.permission.READ_MEDIA_VIDEO,

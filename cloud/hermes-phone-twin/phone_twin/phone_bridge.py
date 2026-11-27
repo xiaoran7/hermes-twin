@@ -24,6 +24,7 @@ from .hermes_compat import (
     hermes_root,
     on_messaging_platform,
     redact_text,
+    trusted_or_cron_surface,
     trusted_tool_surface,
     turn_connection,
     wrap_no_cache_check,
@@ -617,10 +618,10 @@ def register_phone_tools(
     """Register all 14 Kyllene phone tools using uncached dynamic availability checks."""
     for name, (schema, _timeout, emoji) in TOOLS.items():
         def handler(args, session_id: str = "", _name=name, **_kwargs):
-            if on_messaging_platform():
+            if not trusted_or_cron_surface() or on_messaging_platform():
                 return _error(
-                    "Phone tools only work in chats from the paired phone shell, Desktop or the dashboard, "
-                    "not on a messaging platform."
+                    "Phone tools only work in chats from the paired phone shell, Desktop, CLI, cron, "
+                    "or the dashboard, not on an untrusted or messaging platform."
                 )
             if _name == CALL_TOOL:
                 trimmed = call_args(args)
@@ -630,7 +631,7 @@ def register_phone_tools(
             return phones.call(_name, args, session_id, turn_connection())
 
         def check(_name=name) -> bool:
-            return phones.offered(_name)
+            return trusted_or_cron_surface() and not on_messaging_platform() and phones.offered(_name)
 
         ctx.register_tool(
             name=name,

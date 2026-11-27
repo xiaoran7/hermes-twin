@@ -13,8 +13,10 @@ import dev.hermeskotlin.core.push.PushApi
 import dev.hermeskotlin.core.push.PushKeys
 import dev.hermeskotlin.core.push.PushMessage
 import dev.hermeskotlin.core.rpc.JsonRpcClient
+import dev.hermeskotlin.core.settings.AppSettings
 import dev.hermeskotlin.core.settings.SettingsStore
 import dev.hermeskotlin.core.storage.KeyValueStore
+import dev.hermeskotlin.core.vscreen.VScreenController
 import io.ktor.util.date.getTimeMillis
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -67,6 +69,7 @@ class PhoneToolsBridge(
     private val scope: CoroutineScope,
     private val deviceName: () -> String,
     private val now: () -> Long = ::getTimeMillis,
+    private val vscreenController: VScreenController? = null,
 ) {
     private val _status = MutableStateFlow(PhoneToolsStatus())
     val status: StateFlow<PhoneToolsStatus> = _status.asStateFlow()
@@ -107,10 +110,20 @@ class PhoneToolsBridge(
     private val draining = Mutex()
     private val identityLock = Mutex()
 
+    private fun effectiveTools(prefs: AppSettings?, vscreenArmed: Boolean = vscreenController?.config?.value?.armed ?: true): Set<PhoneTool> {
+        val raw = prefs?.enabledPhoneTools().orEmpty()
+        return if (vscreenArmed) raw else raw - PhoneTool.VScreenRun
+    }
+
     fun start() {
         scope.launch {
             val client = connection.state.map { (it as? ConnectionState.Connected)?.client }.distinctUntilChanged()
-            val enabled = settings.settings.filterNotNull().map { it.enabledPhoneTools() }.distinctUntilChanged()
+            val vscreenArmed = vscreenController?.config?.map { it.armed }?.distinctUntilChanged()
+                ?: MutableStateFlow(true)
+            val enabled = combine(
+                settings.settings.filterNotNull(),
+                vscreenArmed,
+            ) { prefs, armed -> effectiveTools(prefs, armed) }.distinctUntilChanged()
             // A plugin update from Notifications anywhere: look again, so the page doesn't still offer it. Turned on
             // (or off) after the tools were reported: report again, so a call rings through the push off the network.
             combine(client, enabled, setUps, api.updates, api.registrations) { c, on, setUp, _, _ -> Triple(c, on, setUp) }.collectLatest { (c, on, setUp) ->
@@ -136,14 +149,10 @@ class PhoneToolsBridge(
         if (connection.state.value !is ConnectionState.Connected) return null
         val key = reportedKey()
         if (store.get(key) != "1") {
-            val enabledIds = settings.settings.value?.enabledPhoneTools().orEmpty().map { it.id }
-            val pushId = if (settings.settings.value?.pushAnywhere == true) {
-                runCatching { keys.deviceId }.getOrNull()
-            } else {
-                null
-            }
+            val enabledIds = effectiveTools(settings.settings.value).map { it.id }
+            val currentPushId = pushId()
             val registered = try {
-                api.phoneTools(me.id, me.key, deviceName(), enabledIds, pushId) != null
+                api.phoneTools(me.id, me.key, deviceName(), enabledIds, currentPushId) != null
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -158,7 +167,7 @@ class PhoneToolsBridge(
     /** A push said a call waits: fetch it now. */
     fun wake() {
         scope.launch {
-            if (connection.state.value is ConnectionState.Connected && settings.settings.value?.enabledPhoneTools().orEmpty().isNotEmpty()) {
+            if (connection.state.value is ConnectionState.Connected && effectiveTools(settings.settings.value).isNotEmpty()) {
                 drain()
             }
         }
@@ -404,7 +413,7 @@ class PhoneToolsBridge(
         }
         val (result, error) = if (tool == null) {
             null to UNKNOWN_TOOL
-        } else if (tool !in settings.settings.value?.enabledPhoneTools().orEmpty()) {
+        } else if (tool !in effectiveTools(settings.settings.value)) {
             null to SWITCHED_OFF
         } else if (limit <= 0) {
             // Too late to ask or do anything the agent would still hear of: nothing runs.

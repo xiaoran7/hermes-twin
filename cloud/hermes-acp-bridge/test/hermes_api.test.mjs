@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { HermesApiClient, HermesApiError, stripSessionPrefix } from "../hermes_api.mjs";
+import { createHermesApiClient, HermesApiClient, HermesApiError, stripSessionPrefix } from "../hermes_api.mjs";
 import { startMockHermesGateway } from "./mock_hermes_gateway.mjs";
 
 test("stripSessionPrefix strips leading hermes: and hermes_ only", () => {
@@ -100,7 +100,8 @@ test("HermesApiClient handles auth, health, sessions, latest messages ordering, 
       provider: "openai",
     });
 
-    // Long session > 500 messages: defaults to order=latest and reverses chronologically so recent turns are kept.
+    // Long session > 500 messages: Gateway returns order=latest slice in ascending chronological order (101..600)
+    // and client passes include_compacted=1 without reversing ascending rows!
     const recentRows = await client.getSessionMessages("hermes:sess_long");
     assert.equal(recentRows.length, 500);
     assert.equal(recentRows[0].id, 101);
@@ -109,9 +110,63 @@ test("HermesApiClient handles auth, health, sessions, latest messages ordering, 
     const msgReq = gw.state.requests.find((r) => r.pathname === "/api/sessions/sess_long/messages");
     assert.ok(msgReq, "expected request with stripped hermes: prefix");
     assert.match(msgReq.search, /order=latest/);
+    assert.match(msgReq.search, /include_compacted=1/);
     assert.equal(msgReq.headers.authorization, "Bearer secret-test-key");
   } finally {
     await gw.close();
+  }
+});
+
+test("HermesApiClient defaultCwd defaults to '.' unless HERMES_DEFAULT_CWD is set, and getSessionMessages handles equal timestamps vs descending payloads", async () => {
+  const equalTsMessages = [
+    { role: "user", content: "step 1", timestamp: 1764148300 },
+    { role: "assistant", content: "step 2", timestamp: 1764148300 },
+    { role: "user", content: "step 3", timestamp: 1764148300 },
+  ];
+  const gw = await startMockHermesGateway({
+    sessions: [{ id: "sess_no_cwd", title: "No CWD" }],
+    messagesBySession: { sess_eq: equalTsMessages },
+  });
+  const descGw = await startMockHermesGateway({
+    messagesDescending: true,
+    messagesOrderOverride: "desc",
+    messagesBySession: {
+      sess_desc: [
+        { id: 1, role: "user", content: "older", timestamp: 1764148300 },
+        { id: 2, role: "assistant", content: "newer", timestamp: 1764148305 },
+      ],
+    },
+  });
+
+  try {
+    const defaultClient = createHermesApiClient({ HERMES_GATEWAY_URL: gw.baseUrl });
+    assert.equal(defaultClient.defaultCwd, ".");
+    const sessions = await defaultClient.listSessions();
+    assert.equal(sessions[0].cwd, ".");
+
+    const envCwdClient = createHermesApiClient({
+      HERMES_GATEWAY_URL: gw.baseUrl,
+      HERMES_DEFAULT_CWD: "/custom/workspace",
+    });
+    assert.equal(envCwdClient.defaultCwd, "/custom/workspace");
+
+    // Equal timestamps with pagination.order === "latest" MUST NOT be reversed!
+    const eqRows = await defaultClient.getSessionMessages("sess_eq");
+    assert.deepEqual(
+      eqRows.map((r) => r.content),
+      ["step 1", "step 2", "step 3"],
+    );
+
+    // Explicitly descending payload IS reversed to chronological ascending!
+    const descClient = new HermesApiClient({ gatewayUrl: descGw.baseUrl });
+    const descRows = await descClient.getSessionMessages("sess_desc");
+    assert.deepEqual(
+      descRows.map((r) => r.id),
+      [1, 2],
+    );
+  } finally {
+    await gw.close();
+    await descGw.close();
   }
 });
 

@@ -51,6 +51,21 @@ class ChatService : Service() {
         super.onDestroy()
     }
 
+    override fun onTimeout(startId: Int) {
+        handleForegroundTimeout(startId)
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        handleForegroundTimeout(startId)
+    }
+
+    private fun handleForegroundTimeout(startId: Int) {
+        Log.w("ChatService", "Foreground service timeout reached; stopping cleanly")
+        wanted = false
+        if (foregroundOwner === this) foregroundOwner = null
+        stopSelf(startId)
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     companion object {

@@ -7,6 +7,7 @@
  * bidirectional permissions, cancellation (`WAIT_CANCEL`), and crash (`CRASH_NOW`).
  */
 
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 
 function runMockServer() {
@@ -22,8 +23,16 @@ function runMockServer() {
 
   let initCount = 0;
   let lastInitProtocolVersion = null;
+  let currentModel = "anthropic:claude-sonnet-4";
+  let currentMode = "default";
+  const methodLog = [];
   const pendingApprovals = new Map();
   const cancellablePrompts = new Map();
+  const noSetMethods = process.env.MOCK_ACP_NO_SET_METHODS === "1";
+  const knownSessions = [
+    { sessionId: "sess_42", cwd: "/srv/workspace/app", title: "Investigate deploy pipeline" },
+    { sessionId: "sess_acp_1", cwd: "/srv/workspace", title: "ACP Session 1" },
+  ];
 
   function promptTextOf(params) {
     const p = params?.prompt;
@@ -51,6 +60,7 @@ function runMockServer() {
     const method = msg.method;
     const params = msg.params ?? {};
     const id = msg.id;
+    methodLog.push({ method, params });
 
     if (method === "initialized" || method === "notifications/initialized") {
       return;
@@ -120,17 +130,50 @@ function runMockServer() {
           result: {
             sessionId: "sess_acp_1",
             cwd: params.cwd ?? "/srv/workspace",
-            models: { currentModelId: "anthropic:claude-sonnet-4" },
+            models: { currentModelId: currentModel },
+            modes: { currentModeId: currentMode },
             childInitCount: initCount,
             childInitProtocolVersion: lastInitProtocolVersion,
           },
         });
         return;
 
+      case "session/list":
+        if (initCount === 0) {
+          write({ jsonrpc: "2.0", id, error: { code: -32002, message: "Server not initialized" } });
+          return;
+        }
+        write({
+          jsonrpc: "2.0",
+          id,
+          result: { sessions: knownSessions, nextCursor: null },
+        });
+        return;
+
+      case "session/set_model":
+        if (noSetMethods) {
+          write({ jsonrpc: "2.0", id, error: { code: -32601, message: "Method not found: session/set_model" } });
+          return;
+        }
+        currentModel = params.modelId ?? currentModel;
+        write({ jsonrpc: "2.0", id, result: {} });
+        return;
+
+      case "session/set_mode":
+        if (noSetMethods) {
+          write({ jsonrpc: "2.0", id, error: { code: -32601, message: "Method not found: session/set_mode" } });
+          return;
+        }
+        currentMode = params.modeId ?? currentMode;
+        write({ jsonrpc: "2.0", id, result: {} });
+        return;
+
       case "load_session":
       case "session/load":
       case "resume_session":
+      case "session/resume":
       case "fork_session":
+      case "session/fork":
       case "list_sessions":
       case "set_session_model":
       case "set_session_mode":
@@ -142,6 +185,16 @@ function runMockServer() {
             error: { code: -32002, message: "Server not initialized" },
           });
           return;
+        }
+        if (method === "session/load" && params.sessionId === "sess_42") {
+          write({
+            jsonrpc: "2.0",
+            method: "session/update",
+            params: {
+              sessionId: "sess_42",
+              update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Replayed sess_42" } },
+            },
+          });
         }
         write({
           jsonrpc: "2.0",
@@ -221,6 +274,25 @@ function runMockServer() {
           return;
         }
 
+        if (text.includes("EXIT_WITH_PIPE_HOLDER")) {
+          const holder = spawn(
+            process.execPath,
+            [
+              "-e",
+              `const fs=require('node:fs'); if(process.env.MOCK_HOLDER_PID_FILE){fs.writeFileSync(process.env.MOCK_HOLDER_PID_FILE,String(process.pid));} process.on('SIGTERM',()=>{}); setInterval(()=>{},60000);`,
+            ],
+            { stdio: ["ignore", "inherit", "inherit"], windowsHide: true },
+          );
+          holder.unref();
+          write({
+            jsonrpc: "2.0",
+            id,
+            result: { stopReason: "end_turn", holderPid: holder.pid },
+          });
+          setTimeout(() => process.exit(0), 25);
+          return;
+        }
+
         write({
           jsonrpc: "2.0",
           method: "session/update",
@@ -229,7 +301,18 @@ function runMockServer() {
             update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `Echo: ${text}` } },
           },
         });
-        write({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } });
+        write({
+          jsonrpc: "2.0",
+          id,
+          result: {
+            stopReason: "end_turn",
+            activeModel: currentModel,
+            activeMode: currentMode,
+            seenSetCalls: methodLog
+              .filter((m) => m.method === "session/set_model" || m.method === "session/set_mode")
+              .map((m) => ({ method: m.method, ...m.params })),
+          },
+        });
         return;
       }
 

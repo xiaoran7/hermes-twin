@@ -52,6 +52,22 @@ _FORBIDDEN_V6_NETS = (
     ipaddress.ip_network("fe80::/10"),
     ipaddress.ip_network("ff00::/8"),
 )
+_NAT64_NETS = (
+    ipaddress.ip_network("64:ff9b::/96"),
+    ipaddress.ip_network("64:ff9b:1::/48"),
+)
+_IPV4_TRANSLATED_NET = ipaddress.ip_network("::ffff:0:0:0/96")
+_ALWAYS_FORBIDDEN_V4_NETS = (
+    ipaddress.ip_network("0.0.0.0/8"),
+    ipaddress.ip_network("169.254.0.0/16"),
+    ipaddress.ip_network("224.0.0.0/4"),
+    ipaddress.ip_network("240.0.0.0/4"),
+)
+_ALWAYS_FORBIDDEN_V6_NETS = (
+    ipaddress.ip_network("::/128"),
+    ipaddress.ip_network("fe80::/10"),
+    ipaddress.ip_network("ff00::/8"),
+)
 MAX_DEVICES = 20
 MAX_NAME = 64
 _REPLACE_TRIES = 6
@@ -62,13 +78,27 @@ class InvalidRegistration(ValueError):
     """Raised when a phone registration payload fails strict field or key validation."""
 
 
-def is_forbidden_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
-    """True when ``ip_obj`` is loopback, link-local, RFC1918/ULA, CGNAT, multicast, unspecified, or reserved."""
+def is_forbidden_ip(
+    ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address,
+    *,
+    allow_private: bool = False,
+) -> bool:
+    """True when ``ip_obj`` is non-global, loopback, RFC1918/ULA, CGNAT, link-local, 6to4, Teredo, or NAT64."""
     ip = ip_obj
-    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
-        ip = ip.ipv4_mapped
+    if isinstance(ip, ipaddress.IPv6Address):
+        if any(ip in net for net in _NAT64_NETS):
+            return True
+        if getattr(ip, "sixtofour", None) is not None or getattr(ip, "teredo", None) is not None:
+            return True
+        if ip.ipv4_mapped is not None:
+            ip = ip.ipv4_mapped
+        elif ip in _IPV4_TRANSLATED_NET:
+            ip = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+    if allow_private:
+        always_nets = _ALWAYS_FORBIDDEN_V4_NETS if isinstance(ip, ipaddress.IPv4Address) else _ALWAYS_FORBIDDEN_V6_NETS
+        return ip.is_unspecified or ip.is_multicast or ip.is_link_local or any(ip in net for net in always_nets)
     nets = _FORBIDDEN_V4_NETS if isinstance(ip, ipaddress.IPv4Address) else _FORBIDDEN_V6_NETS
-    return any(ip in net for net in nets)
+    return (not ip.is_global) or any(ip in net for net in nets)
 
 
 def parse_origin_parts(origin: str, *, allow_http: bool = False) -> Optional[Tuple[str, str, int, str]]:
@@ -376,10 +406,14 @@ class Store:
 
     # ── devices ─────────────────────────────────────────────────────────────
 
-    def devices(self) -> List[Device]:
+    def _raw_device_entries(self) -> List[dict]:
         raw = read_json(self.root / "devices.json", {})
+        items = raw.get("devices", []) if isinstance(raw, dict) else []
+        return [item for item in items if isinstance(item, dict)]
+
+    def devices(self) -> List[Device]:
         out: List[Device] = []
-        for entry in raw.get("devices", []) if isinstance(raw, dict) else []:
+        for entry in self._raw_device_entries():
             try:
                 out.append(Device.parse(entry, allowed_origin=self._allowed_origin))
             except InvalidRegistration:
@@ -388,21 +422,28 @@ class Store:
 
     def upsert(self, device: Device) -> None:
         with self._lock():
-            kept = [d for d in self.devices() if d.device_id != device.device_id]
-            taken = {t for d in kept for t in (d.push_topic, d.reply_topic)}
+            kept_raw = [
+                entry for entry in self._raw_device_entries() if entry.get("device_id") != device.device_id
+            ]
+            taken = {
+                t
+                for entry in kept_raw
+                for t in (entry.get("push_topic"), entry.get("reply_topic"))
+                if isinstance(t, str) and t
+            }
             if device.push_topic in taken or device.reply_topic in taken:
                 raise InvalidRegistration("topic already registered by another phone")
-            if len(kept) >= MAX_DEVICES:
+            if len(kept_raw) >= MAX_DEVICES:
                 raise InvalidRegistration("too many phones registered")
-            write_private(self.root / "devices.json", {"devices": [asdict(d) for d in kept + [device]]})
+            write_private(self.root / "devices.json", {"devices": kept_raw + [asdict(device)]})
 
     def remove(self, device_id: str) -> bool:
         with self._lock():
-            devices = self.devices()
-            kept = [d for d in devices if d.device_id != device_id]
-            if len(kept) == len(devices):
+            raw_entries = self._raw_device_entries()
+            kept_raw = [entry for entry in raw_entries if entry.get("device_id") != device_id]
+            if len(kept_raw) == len(raw_entries):
                 return False
-            write_private(self.root / "devices.json", {"devices": [asdict(d) for d in kept]})
+            write_private(self.root / "devices.json", {"devices": kept_raw})
             return True
 
     def get(self, device_id: str) -> Optional[Device]:

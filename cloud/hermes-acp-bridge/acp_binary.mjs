@@ -285,32 +285,66 @@ export function resolveHermesAcpCommand(env = process.env) {
   };
 }
 
-export function spawnOptionsFor(command, env) {
+const UNSAFE_WIN_BATCH_RE = /[\0\r\n&|<>^%!]/;
+const UNSAFE_CONTROL_RE = /[\0\r\n]/;
+
+function quoteWindowsBatchToken(token) {
+  const str = String(token ?? "");
+  if (UNSAFE_WIN_BATCH_RE.test(str)) {
+    throw new Error("Unsafe metacharacter in Windows batch command or argument");
+  }
+  return `"${str.replace(/"/g, '""')}"`;
+}
+
+export function spawnOptionsFor(command, env, { stdio = ["pipe", "pipe", "pipe"] } = {}) {
   const isWin = process.platform === "win32";
-  const needsWindowsShell = isWin && /\.(cmd|bat)$/i.test(command);
   return {
-    stdio: ["pipe", "pipe", "pipe"],
+    stdio,
     env: { ...env },
     detached: !isWin,
     windowsHide: true,
-    shell: needsWindowsShell,
+    shell: false,
   };
 }
 
-export function killProcessGroup(child, signal) {
-  if (!child || !child.pid) {
+/**
+ * Spawn an ACP binary safely without `shell: true` command injection or space-splitting breakage.
+ * On Windows `.cmd`/`.bat` shims, invokes `cmd.exe /d /s /c ""..." "..." "` with `windowsVerbatimArguments`.
+ */
+export function spawnAcpProcess(command, args = [], env = process.env, { stdio = ["pipe", "pipe", "pipe"] } = {}) {
+  const cmdStr = String(command ?? "");
+  const argList = Array.isArray(args) ? args.map((a) => String(a)) : [];
+  if (!cmdStr || UNSAFE_CONTROL_RE.test(cmdStr) || argList.some((a) => UNSAFE_CONTROL_RE.test(a))) {
+    throw new Error("Invalid control character in command or arguments");
+  }
+  const baseOptions = spawnOptionsFor(cmdStr, env, { stdio });
+  if (process.platform === "win32" && /\.(cmd|bat)$/i.test(cmdStr)) {
+    const quotedLine = [cmdStr, ...argList].map(quoteWindowsBatchToken).join(" ");
+    const comspec = env.ComSpec || env.COMSPEC || process.env.ComSpec || "cmd.exe";
+    return spawn(comspec, ["/d", "/s", "/c", `"${quotedLine}"`], {
+      ...baseOptions,
+      windowsVerbatimArguments: true,
+    });
+  }
+  return spawn(cmdStr, argList, baseOptions);
+}
+
+export function killProcessGroup(childOrPid, signal) {
+  const pid = typeof childOrPid === "number" ? childOrPid : childOrPid?.pid;
+  const child = typeof childOrPid === "object" && childOrPid !== null ? childOrPid : null;
+  if (!pid || !Number.isInteger(pid) || pid <= 0) {
     return;
   }
   if (process.platform === "win32") {
     if (signal === "SIGKILL") {
       try {
-        const killer = spawn("taskkill", ["/T", "/F", "/PID", String(child.pid)], {
+        const killer = spawn("taskkill", ["/T", "/F", "/PID", String(pid)], {
           stdio: "ignore",
           windowsHide: true,
         });
         killer.on("error", () => {
           try {
-            child.kill();
+            child?.kill?.();
           } catch {
             // Process already exited.
           }
@@ -318,11 +352,15 @@ export function killProcessGroup(child, signal) {
         killer.unref?.();
         return;
       } catch {
-        // Fall through to direct child.kill().
+        // Fall through to direct kill.
       }
     }
     try {
-      child.kill(signal);
+      if (child) {
+        child.kill(signal);
+      } else {
+        process.kill(pid, signal);
+      }
     } catch {
       // Process already exited.
     }
@@ -330,10 +368,13 @@ export function killProcessGroup(child, signal) {
   }
 
   try {
-    process.kill(-child.pid, signal);
-  } catch {
+    process.kill(-pid, signal);
+  } catch (err) {
+    if (err?.code === "ESRCH") {
+      return;
+    }
     try {
-      child.kill(signal);
+      process.kill(pid, signal);
     } catch {
       // Process already exited.
     }
@@ -362,7 +403,9 @@ export function probeBinaryVersion(resolved, { env = process.env, timeoutMs = DE
 
     let child;
     try {
-      child = spawn(resolved.command, [...resolved.args, "--version"], spawnOptionsFor(resolved.command, env));
+      child = spawnAcpProcess(resolved.command, [...resolved.args, "--version"], env, {
+        stdio: ["ignore", "pipe", "ignore"],
+      });
     } catch {
       finish(null);
       return;

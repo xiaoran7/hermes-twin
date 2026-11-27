@@ -97,12 +97,20 @@ class VScreenController(
         configStore.update { it.copy(eventTargetConfigured = configured) }
 
     /** Switches between built-in Shizuku SDK and external Agent-VScreen backend. */
-    suspend fun setBackendMode(mode: VScreenBackendMode): VScreenConfig =
-        configStore.update { it.copy(backendMode = mode) }
+    suspend fun setBackendMode(mode: VScreenBackendMode): VScreenConfig {
+        if (mode != VScreenBackendMode.NATIVE_SHIZUKU) {
+            runCatching { nativeShizuku.releaseVirtualDisplay() }
+        }
+        return configStore.update { it.copy(backendMode = mode) }
+    }
 
     /** Switches between VirtualDisplay (preferred) and Main Screen direct operation in native Shizuku mode. */
-    suspend fun setDisplayMode(mode: ShizukuDisplayMode): VScreenConfig =
-        configStore.update { it.copy(displayMode = mode) }
+    suspend fun setDisplayMode(mode: ShizukuDisplayMode): VScreenConfig {
+        if (mode != ShizukuDisplayMode.VIRTUAL_DISPLAY) {
+            runCatching { nativeShizuku.releaseVirtualDisplay() }
+        }
+        return configStore.update { it.copy(displayMode = mode) }
+    }
 
     /** Refreshes live Shizuku binder/permission state synchronously. */
     fun refreshShizukuState() = nativeShizuku.refreshState()
@@ -188,19 +196,20 @@ class VScreenController(
      */
     suspend fun disarmAndStop(session: String? = null): VScreenRunResult =
         withContext(NonCancellable) {
-            val (updatedConfig, snapshot) = jobsLock.withLock {
+            val immediateCfg = configStore.disarmImmediate()
+            val snapshot = jobsLock.withLock {
                 armEpoch++
                 _lastProof.value = null
                 _lastGuardError.value = null
-                val cfg = runCatching { configStore.update { it.copy(armed = false) } }
-                    .getOrElse { config.value.copy(armed = false) }
                 val jobs = inFlightJobs.toList()
                 inFlightJobs.clear()
                 _activeRunCount.value = 0
-                cfg to jobs
+                jobs
             }
             val cause = CancellationException("Disarmed by user kill switch")
             snapshot.forEach { it.cancel(cause) }
+            val updatedConfig = runCatching { configStore.update { it.copy(armed = false) } }
+                .getOrElse { immediateCfg }
 
             val effectiveSession = session?.takeIf { it.isNotBlank() } ?: updatedConfig.defaultSession
             val startedAt = now()

@@ -6,4 +6,5 @@ interface IShizukuShellService {
     byte[] screencap(int displayId) = 2;
     byte[] dumpUiXml(int displayId) = 3;
     boolean setClipboardText(String text) = 4;
+    String getClipboardText() = 5;
 }

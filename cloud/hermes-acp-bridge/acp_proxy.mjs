@@ -3,13 +3,12 @@
  *
  * - Never spawns a child process until the first real ACP session RPC arrives.
  * - Runs the child `initialize` handshake transparently before forwarding session RPCs.
- * - Preserves exact JSON-RPC `id` correlation for bidirectional traffic.
- * - Uses UTF-8 `StringDecoder` across chunk boundaries and caps NDJSON lines at 16 MiB.
- * - Guards all child listeners against stale-process races and tears down the full
- *   child process group cleanly on shutdown without leaving orphans.
+ * - Delegates session prefix aliasing, `session/list` cwd resolution, and `_meta` switches
+ *   to `AcpSessionRouter`.
+ * - Scopes `pendingRequests` per child instance, sweeps `-child.pid` process groups on exit
+ *   and shutdown, and bounds post-exit pipe draining against grandchild pipe holders.
  */
 
-import { spawn } from "node:child_process";
 import { StringDecoder } from "node:string_decoder";
 
 import {
@@ -20,20 +19,24 @@ import {
   MAX_NDJSON_LINE_BYTES,
   probeBinaryVersion,
   resolveHermesAcpCommand,
-  spawnOptionsFor,
+  spawnAcpProcess,
 } from "./acp_binary.mjs";
+import { AcpSessionRouter, CANCEL_METHODS, normalizeAcpModeId } from "./acp_session_meta.mjs";
 
 export {
   createNdjsonLineParser,
   hasJsonRpcId,
   idKey,
   MAX_NDJSON_LINE_BYTES,
+  normalizeAcpModeId,
   probeBinaryVersion,
   resolveHermesAcpCommand,
 };
 
 const DEFAULT_SHUTDOWN_EOF_GRACE_MS = 300;
 const DEFAULT_SHUTDOWN_KILL_GRACE_MS = 1500;
+const DEFAULT_POST_EXIT_DRAIN_MS = 200;
+const DEFAULT_INTERNAL_RPC_TIMEOUT_MS = 10_000;
 const MAX_STDERR_TAIL_LINES = 12;
 const MAX_STDERR_TAIL_BYTES = 2048;
 
@@ -45,6 +48,8 @@ export class AcpProxy {
     onChildStdinBackpressure = null,
     eofGraceMs = DEFAULT_SHUTDOWN_EOF_GRACE_MS,
     killGraceMs = DEFAULT_SHUTDOWN_KILL_GRACE_MS,
+    postExitDrainMs = DEFAULT_POST_EXIT_DRAIN_MS,
+    internalRpcTimeoutMs = DEFAULT_INTERNAL_RPC_TIMEOUT_MS,
   }) {
     this.env = env;
     this.onChildMessage = onChildMessage;
@@ -52,36 +57,84 @@ export class AcpProxy {
     this.onChildStdinBackpressure = onChildStdinBackpressure;
     this.eofGraceMs = eofGraceMs;
     this.killGraceMs = killGraceMs;
+    this.postExitDrainMs = postExitDrainMs;
+    this.internalRpcTimeoutMs = internalRpcTimeoutMs;
 
-    this.child = null;
-    this.exitingChild = null;
-    this.exitingExitInfo = null;
-    this.childInitialized = false;
-    this.initInFlight = null;
-    this.initSeq = 0;
+    this.sessionRouter = new AcpSessionRouter({ env, onLog });
+    this.activeState = null;
+    this.drainingStates = new Set();
+    this.lastSpawnedPid = null;
+
+    this.internalSeq = 0;
     this.cachedInitParams = { protocolVersion: 1 };
     this.cachedInitializedNotification = null;
-    this.queuedAfterInit = [];
+    this._drainWaiters = new Set();
 
-    this.pendingRequests = new Map();
-    this.pendingServerRequests = new Set();
-    this.stderrTail = [];
-    this.stderrTailBytes = 0;
-    this.childStdinDraining = false;
     this.shuttingDown = false;
     this._shutdownPromise = null;
   }
 
+  get child() {
+    return this.activeState?.child ?? null;
+  }
+
   get isRunning() {
-    return this.child !== null && this.child.exitCode === null && this.child.signalCode === null;
+    const child = this.activeState?.child ?? null;
+    return child !== null && child.exitCode === null && child.signalCode === null && !this.activeState.exited;
   }
 
   get childPid() {
-    return this.child?.pid ?? null;
+    return this.activeState?.pid ?? null;
   }
 
   hasPendingRequests() {
-    return this.pendingRequests.size > 0 || this.queuedAfterInit.length > 0;
+    if (
+      this.activeState &&
+      (this.activeState.pendingRequests.size > 0 || this.activeState.queuedAfterInit.length > 0)
+    ) {
+      return true;
+    }
+    for (const state of this.drainingStates) {
+      if (state.pendingRequests.size > 0 || state.queuedAfterInit.length > 0) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  waitForPendingRequests(timeoutMs = 10_000) {
+    if (!this.hasPendingRequests()) {
+      return Promise.resolve();
+    }
+    return new Promise((resolve) => {
+      const cleanup = () => {
+        clearTimeout(timer);
+        this._drainWaiters.delete(waiter);
+      };
+      const waiter = () => {
+        if (!this.hasPendingRequests()) {
+          cleanup();
+          resolve();
+        }
+      };
+      const timer = setTimeout(() => {
+        cleanup();
+        resolve();
+      }, Math.max(1, timeoutMs));
+      if (typeof timer.unref === "function") {
+        timer.unref();
+      }
+      this._drainWaiters.add(waiter);
+    });
+  }
+
+  _notifyDrainWaiters() {
+    if (this._drainWaiters.size === 0 || this.hasPendingRequests()) {
+      return;
+    }
+    for (const waiter of Array.from(this._drainWaiters)) {
+      waiter();
+    }
   }
 
   setInitializeParams(params) {
@@ -90,20 +143,20 @@ export class AcpProxy {
 
   recordInitializedNotification(message) {
     this.cachedInitializedNotification = message;
-    if (this.isRunning && this.childInitialized) {
-      this._writeFrame(this.child, message, null);
+    if (this.isRunning && this.activeState?.initialized) {
+      this._writeFrame(this.activeState, message, null);
     }
   }
 
   pauseChildStdout() {
-    this.child?.stdout?.pause?.();
+    this.activeState?.child?.stdout?.pause?.();
   }
 
   resumeChildStdout() {
-    this.child?.stdout?.resume?.();
+    this.activeState?.child?.stdout?.resume?.();
   }
 
-  _recordStderr(text) {
+  _recordStderr(state, text) {
     if (!text) {
       return;
     }
@@ -113,147 +166,131 @@ export class AcpProxy {
         continue;
       }
       this.onLog("info", `[hermes-acp] ${line}`);
-      this.stderrTail.push(line);
-      this.stderrTailBytes += line.length;
+      state.stderrTail.push(line);
+      state.stderrTailBytes += line.length;
       while (
-        this.stderrTail.length > MAX_STDERR_TAIL_LINES ||
-        this.stderrTailBytes > MAX_STDERR_TAIL_BYTES
+        state.stderrTail.length > MAX_STDERR_TAIL_LINES ||
+        state.stderrTailBytes > MAX_STDERR_TAIL_BYTES
       ) {
-        const dropped = this.stderrTail.shift();
-        this.stderrTailBytes -= dropped ? dropped.length : 0;
+        const dropped = state.stderrTail.shift();
+        state.stderrTailBytes -= dropped ? dropped.length : 0;
       }
     }
   }
 
-  _failAllPending(reason, extraData = {}) {
-    const queued = this.queuedAfterInit.splice(0, this.queuedAfterInit.length);
-    const entries = Array.from(this.pendingRequests.values());
-    this.pendingRequests.clear();
-    for (const msg of queued) {
-      if (typeof msg.method === "string" && hasJsonRpcId(msg)) {
-        entries.push({ id: msg.id, method: msg.method });
-      }
-    }
-    if (entries.length === 0) {
+  _settleChildState(state, reason, extraData = {}) {
+    if (!state || state.settled) {
       return;
     }
-    const stderrTail = this.stderrTail.join("\n").trim();
-    for (const req of entries) {
-      this.onChildMessage({
-        jsonrpc: "2.0",
-        id: req.id,
-        error: {
-          code: -32000,
-          message: reason,
-          data: {
-            method: req.method,
-            ...extraData,
-            ...(stderrTail ? { stderr: stderrTail } : {}),
-          },
-        },
-      });
+    state.settled = true;
+    if (state.postExitTimer) {
+      clearTimeout(state.postExitTimer);
+      state.postExitTimer = null;
     }
-  }
+    if (this.activeState === state) {
+      this.activeState = null;
+    }
+    this.drainingStates.delete(state);
+    state.initInFlightId = null;
+    state.initialized = false;
+    state.pendingServerRequests.clear();
 
-  _isCurrentOrExiting(child) {
-    return this.child === child || this.exitingChild === child;
+    if (state.stdinDraining) {
+      state.stdinDraining = false;
+      this.onChildStdinBackpressure?.(false);
+    }
+
+    for (const internal of state.internalRequests.values()) {
+      clearTimeout(internal.timer);
+      internal.resolve({ error: { code: -32000, message: reason } });
+    }
+    state.internalRequests.clear();
+
+    const queued = state.queuedAfterInit.splice(0, state.queuedAfterInit.length);
+    const entries = Array.from(state.pendingRequests.values());
+    state.pendingRequests.clear();
+    for (const item of queued) {
+      if (typeof item.message?.method === "string" && hasJsonRpcId(item.message)) {
+        entries.push({ id: item.message.id, method: item.message.method });
+      }
+    }
+
+    if (entries.length > 0) {
+      const stderrTail = state.stderrTail.join("\n").trim();
+      for (const req of entries) {
+        this.onChildMessage({
+          jsonrpc: "2.0",
+          id: req.id,
+          error: {
+            code: -32000,
+            message: reason,
+            data: {
+              method: req.method,
+              ...extraData,
+              ...(stderrTail ? { stderr: stderrTail } : {}),
+            },
+          },
+        });
+      }
+    }
+
+    this._notifyDrainWaiters();
   }
 
   _ensureSpawned() {
     if (this.isRunning) {
-      return { ok: true, child: this.child };
+      return { ok: true, state: this.activeState };
     }
     if (this.shuttingDown) {
       return { ok: false, code: -32000, error: "Bridge is shutting down" };
     }
-
-    if (this.exitingChild !== null) {
-      const info = this.exitingExitInfo;
-      this.exitingChild = null;
-      this.exitingExitInfo = null;
-      const exitDesc = info?.signal ? `signal ${info.signal}` : `exit code ${info?.code ?? "unknown"}`;
-      this._failAllPending(`hermes-acp exited before responding (${exitDesc})`, {
-        exitCode: info?.code ?? null,
-        signal: info?.signal ?? null,
-      });
-    }
-    this.child = null;
-    this.childInitialized = false;
-    this.initInFlight = null;
-    this.childStdinDraining = false;
 
     const resolved = resolveHermesAcpCommand(this.env);
     if (!resolved.command) {
       return { ok: false, code: -32002, error: resolved.error || "hermes-acp binary not found" };
     }
 
-    this.stderrTail = [];
-    this.stderrTailBytes = 0;
-
     let child;
     try {
       this.onLog("info", `Spawning hermes-acp: ${resolved.command} ${resolved.args.join(" ")}`.trim());
-      child = spawn(resolved.command, resolved.args, spawnOptionsFor(resolved.command, this.env));
+      child = spawnAcpProcess(resolved.command, resolved.args, this.env);
     } catch (err) {
       return { ok: false, code: -32000, error: `Failed to spawn hermes-acp: ${err.message}` };
     }
 
-    this.child = child;
+    const state = {
+      child,
+      pid: child.pid ?? null,
+      initialized: false,
+      initInFlightId: null,
+      queuedAfterInit: [],
+      pendingRequests: new Map(),
+      internalRequests: new Map(),
+      pendingServerRequests: new Set(),
+      appliedModel: new Map(),
+      appliedMode: new Map(),
+      dispatchChain: Promise.resolve(),
+      stderrTail: [],
+      stderrTailBytes: 0,
+      stdinDraining: false,
+      exited: false,
+      exitInfo: null,
+      stdoutEnded: false,
+      settled: false,
+      postExitTimer: null,
+      exitWaiters: new Set(),
+    };
+    this.activeState = state;
+    if (state.pid) {
+      this.lastSpawnedPid = state.pid;
+    }
+
     const stderrDecoder = new StringDecoder("utf8");
     const parser = createNdjsonLineParser(
       (line) => {
-        if (!this._isCurrentOrExiting(child)) {
-          return;
+        if (!state.settled) {
+          this._handleChildStdoutLine(state, line);
         }
-        let msg;
-        try {
-          msg = JSON.parse(line);
-        } catch {
-          this.onLog("warn", `Ignoring non-JSON line on hermes-acp stdout: ${line.slice(0, 200)}`);
-          return;
-        }
-        if (!msg || typeof msg !== "object") {
-          return;
-        }
-
-        const isMethodMessage = typeof msg.method === "string";
-        const hasId = hasJsonRpcId(msg);
-
-        // Intercept internal bridge-initiated `initialize` handshake response.
-        if (
-          !isMethodMessage &&
-          hasId &&
-          this.initInFlight &&
-          this.initInFlight.child === child &&
-          idKey(msg.id) === idKey(this.initInFlight.id)
-        ) {
-          this.initInFlight = null;
-          if (msg.error) {
-            this.onLog("error", `hermes-acp initialize handshake failed: ${msg.error.message || "unknown error"}`);
-            this._failAllPending(
-              `hermes-acp initialize failed: ${msg.error.message || "handshake error"}`,
-              { initErrorCode: msg.error.code ?? null },
-            );
-            return;
-          }
-          this.childInitialized = true;
-          if (this.cachedInitializedNotification && this.child === child) {
-            this._writeFrame(child, this.cachedInitializedNotification, null);
-          }
-          const queued = this.queuedAfterInit.splice(0, this.queuedAfterInit.length);
-          for (const queuedMsg of queued) {
-            this._forwardReadyMessage(child, queuedMsg);
-          }
-          return;
-        }
-
-        if (!isMethodMessage && hasId) {
-          this.pendingRequests.delete(idKey(msg.id));
-        } else if (isMethodMessage && hasId) {
-          this.pendingServerRequests.add(idKey(msg.id));
-        }
-
-        this.onChildMessage(msg);
       },
       {
         maxLineBytes: MAX_NDJSON_LINE_BYTES,
@@ -263,128 +300,280 @@ export class AcpProxy {
       },
     );
 
-    child.stdout?.on("data", (chunk) => {
-      if (!this._isCurrentOrExiting(child)) return;
-      parser.push(chunk);
-    });
-    child.stdout?.on("end", () => {
-      if (!this._isCurrentOrExiting(child)) return;
+    const finalizeAfterExitAndStdout = () => {
+      if (state.settled) {
+        return;
+      }
       parser.flush();
+      this._recordStderr(state, stderrDecoder.end());
+      killProcessGroup(state.pid ?? child, "SIGKILL");
+      const info = state.exitInfo ?? { code: child.exitCode, signal: child.signalCode };
+      const exitDesc = info.signal ? `signal ${info.signal}` : `exit code ${info.code}`;
+      this.onLog("info", `hermes-acp exited (${exitDesc})`);
+      this._settleChildState(state, `hermes-acp exited before responding (${exitDesc})`, {
+        exitCode: info.code ?? null,
+        signal: info.signal ?? null,
+      });
+      for (const fn of Array.from(state.exitWaiters)) {
+        fn();
+      }
+      state.exitWaiters.clear();
+    };
+
+    const onStdoutEnd = () => {
+      if (state.settled) return;
+      state.stdoutEnded = true;
+      parser.flush();
+      if (state.exited) {
+        finalizeAfterExitAndStdout();
+      }
+    };
+
+    child.stdout?.on("data", (chunk) => {
+      if (!state.settled) parser.push(chunk);
     });
+    child.stdout?.on("end", onStdoutEnd);
+    child.stdout?.on("close", onStdoutEnd);
     child.stderr?.on("data", (chunk) => {
-      if (!this._isCurrentOrExiting(child)) return;
-      const text = typeof chunk === "string" ? chunk : stderrDecoder.write(chunk);
-      this._recordStderr(text);
+      if (!state.settled) {
+        this._recordStderr(state, typeof chunk === "string" ? chunk : stderrDecoder.write(chunk));
+      }
     });
     child.stderr?.on("end", () => {
-      if (!this._isCurrentOrExiting(child)) return;
-      this._recordStderr(stderrDecoder.end());
+      if (!state.settled) this._recordStderr(state, stderrDecoder.end());
     });
     child.stdin?.on("error", (err) => {
-      if (!this._isCurrentOrExiting(child)) return;
-      this.onLog("warn", `hermes-acp stdin error: ${err.message}`);
+      if (!state.settled) this.onLog("warn", `hermes-acp stdin error: ${err.message}`);
     });
 
     child.on("error", (err) => {
-      if (!this._isCurrentOrExiting(child)) return;
-      if (this.child === child) {
-        this.child = null;
-      }
-      if (this.exitingChild === child) {
-        this.exitingChild = null;
-        this.exitingExitInfo = null;
-      }
-      this.childInitialized = false;
-      this.initInFlight = null;
-      this.pendingServerRequests.clear();
+      if (state.settled) return;
       this.onLog("error", `hermes-acp process error: ${err.message}`);
-      this._failAllPending(`hermes-acp process error: ${err.message}`, { errno: err.code ?? null });
+      killProcessGroup(state.pid ?? child, "SIGKILL");
+      this._settleChildState(state, `hermes-acp process error: ${err.message}`, { errno: err.code ?? null });
+      for (const fn of Array.from(state.exitWaiters)) fn();
+      state.exitWaiters.clear();
     });
 
     child.on("exit", (code, signal) => {
-      if (this.child !== child) return;
-      this.child = null;
-      this.exitingChild = child;
-      this.exitingExitInfo = { code, signal };
-      this.childInitialized = false;
-      this.initInFlight = null;
-      this.pendingServerRequests.clear();
-      if (this.childStdinDraining) {
-        this.childStdinDraining = false;
+      if (state.settled) return;
+      state.exited = true;
+      state.exitInfo = { code, signal };
+      if (this.activeState === state) {
+        this.activeState = null;
+      }
+      this.drainingStates.add(state);
+      state.initialized = false;
+      state.initInFlightId = null;
+      state.pendingServerRequests.clear();
+      if (state.stdinDraining) {
+        state.stdinDraining = false;
         this.onChildStdinBackpressure?.(false);
+      }
+
+      // Sweep any remaining processes in the detached process group (`-pid`).
+      killProcessGroup(state.pid ?? child, "SIGTERM");
+
+      if (state.stdoutEnded) {
+        finalizeAfterExitAndStdout();
+        return;
+      }
+
+      // Bound post-exit stdout wait so grandchild pipe holders cannot hang RPCs forever.
+      state.postExitTimer = setTimeout(() => {
+        if (state.settled) return;
+        killProcessGroup(state.pid ?? child, "SIGKILL");
+        try {
+          child.stdout?.destroy();
+          child.stderr?.destroy();
+        } catch {
+          // Ignore stream destroy errors.
+        }
+        finalizeAfterExitAndStdout();
+      }, this.postExitDrainMs);
+      if (typeof state.postExitTimer.unref === "function") {
+        state.postExitTimer.unref();
       }
     });
 
     child.on("close", (code, signal) => {
-      if (!this._isCurrentOrExiting(child)) return;
-      parser.flush();
-      this._recordStderr(stderrDecoder.end());
-      if (this.child === child) {
-        this.child = null;
+      if (state.settled) return;
+      state.exited = true;
+      state.stdoutEnded = true;
+      if (!state.exitInfo) {
+        state.exitInfo = { code, signal };
       }
-      if (this.exitingChild === child) {
-        this.exitingChild = null;
-        this.exitingExitInfo = null;
-      }
-      this.childInitialized = false;
-      this.initInFlight = null;
-      this.pendingServerRequests.clear();
-      const exitDesc = signal ? `signal ${signal}` : `exit code ${code}`;
-      this.onLog("info", `hermes-acp exited (${exitDesc})`);
-      this._failAllPending(`hermes-acp exited before responding (${exitDesc})`, {
-        exitCode: code,
-        signal,
-      });
+      finalizeAfterExitAndStdout();
     });
 
-    return { ok: true, child };
+    return { ok: true, state };
   }
 
-  _startChildHandshake(child) {
-    if (this.initInFlight && this.initInFlight.child === child) {
+  _handleChildStdoutLine(state, line) {
+    let msg;
+    try {
+      msg = JSON.parse(line);
+    } catch {
+      this.onLog("warn", `Ignoring non-JSON line on hermes-acp stdout: ${line.slice(0, 200)}`);
       return;
     }
-    const initId = `__bridge_init_${++this.initSeq}`;
-    this.initInFlight = { id: initId, child };
-    const initFrame = {
-      jsonrpc: "2.0",
-      id: initId,
-      method: "initialize",
-      params: this.cachedInitParams ?? { protocolVersion: 1 },
-    };
-    this._writeFrame(child, initFrame, null);
-  }
-
-  _forwardReadyMessage(child, message) {
-    const isMethodMessage = typeof message.method === "string";
-    const hasId = hasJsonRpcId(message);
-    if (isMethodMessage && hasId) {
-      const reqEntry = { id: message.id, method: message.method };
-      this.pendingRequests.set(idKey(message.id), reqEntry);
-      this._writeFrame(child, message, reqEntry);
+    if (!msg || typeof msg !== "object") {
       return;
     }
-    this._writeFrame(child, message, null);
-  }
 
-  sendToChild(message) {
-    const isMethodMessage = typeof message.method === "string";
-    const hasId = hasJsonRpcId(message);
+    const isMethodMessage = typeof msg.method === "string";
+    const hasId = hasJsonRpcId(msg);
 
-    // Client response to a server-initiated request (e.g. session/request_permission).
     if (!isMethodMessage && hasId) {
-      if (!this.isRunning) {
-        this.onLog("warn", `Dropping client response id=${String(message.id)}: hermes-acp is not running`);
+      const key = idKey(msg.id);
+
+      if (state.initInFlightId !== null && key === idKey(state.initInFlightId)) {
+        state.initInFlightId = null;
+        if (msg.error) {
+          this.onLog("error", `hermes-acp initialize handshake failed: ${msg.error.message || "unknown error"}`);
+          this._settleChildState(
+            state,
+            `hermes-acp initialize failed: ${msg.error.message || "handshake error"}`,
+            { initErrorCode: msg.error.code ?? null },
+          );
+          return;
+        }
+        state.initialized = true;
+        if (this.cachedInitializedNotification && this.activeState === state) {
+          this._writeFrame(state, this.cachedInitializedNotification, null);
+        }
+        for (const item of state.queuedAfterInit.splice(0, state.queuedAfterInit.length)) {
+          this._dispatchReadyItem(state, item);
+        }
         return;
       }
-      this.pendingServerRequests.delete(idKey(message.id));
-      this._writeFrame(this.child, message, null);
+
+      const internal = state.internalRequests.get(key);
+      if (internal) {
+        state.internalRequests.delete(key);
+        clearTimeout(internal.timer);
+        internal.resolve(msg);
+        return;
+      }
+
+      const pending = state.pendingRequests.get(key);
+      if (pending && typeof pending.onResponse === "function") {
+        void pending.onResponse(msg);
+        return;
+      }
+      state.pendingRequests.delete(key);
+      this.onChildMessage(this.sessionRouter.restoreOutboundSessionId(msg));
+      this._notifyDrainWaiters();
       return;
     }
 
-    // Client notification without id (e.g. cancel / session/cancel).
+    if (isMethodMessage && hasId) {
+      state.pendingServerRequests.add(idKey(msg.id));
+    }
+    this.onChildMessage(this.sessionRouter.restoreOutboundSessionId(msg));
+  }
+
+  _startChildHandshake(state) {
+    if (state.initInFlightId !== null) {
+      return;
+    }
+    const initId = `__bridge_init_${++this.internalSeq}`;
+    state.initInFlightId = initId;
+    this._writeFrame(
+      state,
+      { jsonrpc: "2.0", id: initId, method: "initialize", params: this.cachedInitParams ?? { protocolVersion: 1 } },
+      null,
+    );
+  }
+
+  _sendInternalRpc(state, method, params) {
+    if (state.settled || state.exited) {
+      return Promise.resolve({ error: { code: -32000, message: "hermes-acp is not running" } });
+    }
+    const rpcId = `__bridge_rpc_${++this.internalSeq}`;
+    const key = idKey(rpcId);
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        state.internalRequests.delete(key);
+        resolve({ error: { code: -32000, message: `${method} timed out` } });
+      }, this.internalRpcTimeoutMs);
+      if (typeof timer.unref === "function") {
+        timer.unref();
+      }
+      state.internalRequests.set(key, { id: rpcId, method, resolve, timer });
+      this._writeFrame(state, { jsonrpc: "2.0", id: rpcId, method, params }, null, () => {
+        const entry = state.internalRequests.get(key);
+        if (entry) {
+          state.internalRequests.delete(key);
+          clearTimeout(entry.timer);
+          entry.resolve({ error: { code: -32000, message: "hermes-acp stdin closed" } });
+        }
+      });
+    });
+  }
+
+  _dispatchReadyItem(state, item) {
+    const { message } = item;
+    const method = message.method;
+    const hasId = hasJsonRpcId(message);
+
+    if (!hasId && CANCEL_METHODS.has(method)) {
+      this._writeFrame(state, message, null);
+      return;
+    }
+
+    let reqEntry = null;
+    if (typeof method === "string" && hasId) {
+      const key = idKey(message.id);
+      reqEntry = state.pendingRequests.get(key);
+      if (!reqEntry) {
+        reqEntry = { id: message.id, method };
+        state.pendingRequests.set(key, reqEntry);
+      }
+    }
+
+    state.dispatchChain = state.dispatchChain
+      .then(async () => {
+        if (state.settled) return;
+        const outgoing = await this.sessionRouter.prepareDispatch({
+          state,
+          item,
+          reqEntry,
+          sendInternalRpc: (rpcMethod, rpcParams) => this._sendInternalRpc(state, rpcMethod, rpcParams),
+          onSettledResponse: (key, finalResp) => {
+            state.pendingRequests.delete(key);
+            this.onChildMessage(finalResp);
+            this._notifyDrainWaiters();
+          },
+        });
+        if (outgoing && !state.settled) {
+          this._writeFrame(state, outgoing, reqEntry);
+        }
+      })
+      .catch((err) => {
+        this.onLog("error", `Unexpected dispatch error on ${method}: ${err?.message || String(err)}`);
+      });
+  }
+
+  sendToChild(rawMessage) {
+    const isMethodMessage = typeof rawMessage.method === "string";
+    const hasId = hasJsonRpcId(rawMessage);
+
+    if (!isMethodMessage && hasId) {
+      if (!this.isRunning || !this.activeState) {
+        this.onLog("warn", `Dropping client response id=${String(rawMessage.id)}: hermes-acp is not running`);
+        return;
+      }
+      this.activeState.pendingServerRequests.delete(idKey(rawMessage.id));
+      this._writeFrame(this.activeState, rawMessage, null);
+      return;
+    }
+
+    const normalized = this.sessionRouter.normalizeInboundMessage(rawMessage);
+    const { message } = normalized;
+
     if (isMethodMessage && !hasId) {
-      if (!this.isRunning && (message.method === "cancel" || message.method === "session/cancel")) {
+      if (!this.isRunning && CANCEL_METHODS.has(message.method)) {
         this.onLog("debug", `Ignoring ${message.method} notification: hermes-acp not started`);
         return;
       }
@@ -393,85 +582,131 @@ export class AcpProxy {
         this.onLog("error", `Cannot forward notification ${message.method}: ${spawned.error}`);
         return;
       }
-      if (!this.childInitialized) {
-        this.queuedAfterInit.push(message);
-        this._startChildHandshake(spawned.child);
+      if (!spawned.state.initialized) {
+        spawned.state.queuedAfterInit.push(normalized);
+        this._startChildHandshake(spawned.state);
         return;
       }
-      this._writeFrame(spawned.child, message, null);
+      this._dispatchReadyItem(spawned.state, normalized);
       return;
     }
 
-    // Client request with method and id.
     const spawned = this._ensureSpawned();
     if (!spawned.ok) {
       this.onChildMessage({
         jsonrpc: "2.0",
         id: message.id,
-        error: {
-          code: spawned.code ?? -32000,
-          message: spawned.error,
-          data: { method: message.method },
-        },
+        error: { code: spawned.code ?? -32000, message: spawned.error, data: { method: message.method } },
       });
       return;
     }
 
-    if (!this.childInitialized) {
-      this.queuedAfterInit.push(message);
-      this._startChildHandshake(spawned.child);
+    const { state } = spawned;
+    state.pendingRequests.set(idKey(message.id), { id: message.id, method: message.method });
+    if (!state.initialized) {
+      state.queuedAfterInit.push(normalized);
+      this._startChildHandshake(state);
       return;
     }
-
-    this._forwardReadyMessage(spawned.child, message);
+    this._dispatchReadyItem(state, normalized);
   }
 
-  _writeFrame(child, message, reqEntry) {
-    if (!child?.stdin || child.stdin.destroyed || !child.stdin.writable) {
-      if (reqEntry) {
-        this.pendingRequests.delete(idKey(reqEntry.id));
+  _writeFrame(state, message, reqEntry, onClosed = null) {
+    const child = state?.child;
+    const failEntry = (errMsg) => {
+      if (reqEntry && state.pendingRequests.has(idKey(reqEntry.id))) {
+        state.pendingRequests.delete(idKey(reqEntry.id));
         this.onChildMessage({
           jsonrpc: "2.0",
           id: reqEntry.id,
-          error: {
-            code: -32000,
-            message: "hermes-acp stdin is closed",
-            data: { method: reqEntry.method },
-          },
+          error: { code: -32000, message: errMsg, data: { method: reqEntry.method } },
         });
+        this._notifyDrainWaiters();
       }
+    };
+
+    if (!child?.stdin || child.stdin.destroyed || !child.stdin.writable) {
+      onClosed?.();
+      failEntry("hermes-acp stdin is closed");
       return;
     }
 
-    const serialized = `${JSON.stringify(message)}\n`;
-    const ok = child.stdin.write(serialized, "utf8", (err) => {
-      if (!err) {
-        return;
-      }
-      this.onLog("error", `Failed writing to hermes-acp stdin: ${err.message}`);
-      if (reqEntry && this.pendingRequests.has(idKey(reqEntry.id))) {
-        this.pendingRequests.delete(idKey(reqEntry.id));
-        this.onChildMessage({
-          jsonrpc: "2.0",
-          id: reqEntry.id,
-          error: {
-            code: -32000,
-            message: `Failed writing to hermes-acp stdin: ${err.message}`,
-            data: { method: reqEntry.method },
-          },
-        });
+    const ok = child.stdin.write(`${JSON.stringify(message)}\n`, "utf8", (err) => {
+      if (err) {
+        this.onLog("error", `Failed writing to hermes-acp stdin: ${err.message}`);
+        onClosed?.();
+        failEntry(`Failed writing to hermes-acp stdin: ${err.message}`);
       }
     });
-    if (!ok && !this.childStdinDraining) {
-      this.childStdinDraining = true;
+    if (!ok && !state.stdinDraining) {
+      state.stdinDraining = true;
       this.onChildStdinBackpressure?.(true);
       child.stdin.once("drain", () => {
-        if (this.childStdinDraining) {
-          this.childStdinDraining = false;
+        if (state.stdinDraining) {
+          state.stdinDraining = false;
           this.onChildStdinBackpressure?.(false);
         }
       });
     }
+  }
+
+  _shutdownOneState(state) {
+    if (!state || state.settled) {
+      if (state?.pid) killProcessGroup(state.pid, "SIGKILL");
+      return Promise.resolve();
+    }
+    const { child, pid } = state;
+    if (!child || ((child.exitCode !== null || child.signalCode !== null) && state.stdoutEnded)) {
+      killProcessGroup(pid ?? child, "SIGKILL");
+      this._settleChildState(state, "Bridge shut down");
+      return Promise.resolve();
+    }
+
+    return new Promise((resolve) => {
+      let finished = false;
+      let termTimer = null;
+      let killTimer = null;
+
+      const done = () => {
+        if (finished) return;
+        finished = true;
+        if (termTimer) clearTimeout(termTimer);
+        if (killTimer) clearTimeout(killTimer);
+        killProcessGroup(pid ?? child, "SIGKILL");
+        this._settleChildState(state, "Bridge shut down");
+        resolve();
+      };
+
+      state.exitWaiters.add(done);
+      child.once("close", done);
+      try {
+        if (child.stdin && !child.stdin.destroyed) child.stdin.end();
+      } catch {
+        // Ignore stdin end errors during shutdown.
+      }
+
+      if (state.exited || child.exitCode !== null || child.signalCode !== null) {
+        killProcessGroup(pid ?? child, "SIGTERM");
+      } else {
+        termTimer = setTimeout(() => {
+          if (!finished) killProcessGroup(pid ?? child, "SIGTERM");
+        }, this.eofGraceMs);
+        termTimer.unref?.();
+      }
+
+      killTimer = setTimeout(() => {
+        if (finished) return;
+        killProcessGroup(pid ?? child, "SIGKILL");
+        try {
+          child.stdout?.destroy();
+          child.stderr?.destroy();
+        } catch {
+          // Ignore destroy errors.
+        }
+        done();
+      }, this.eofGraceMs + this.killGraceMs);
+      killTimer.unref?.();
+    });
   }
 
   shutdown() {
@@ -479,73 +714,13 @@ export class AcpProxy {
       return this._shutdownPromise;
     }
     this.shuttingDown = true;
-
-    const child = this.child ?? this.exitingChild;
-    if (!child || child.exitCode !== null || child.signalCode !== null) {
-      this.child = null;
-      this.exitingChild = null;
+    const states = new Set([...(this.activeState ? [this.activeState] : []), ...this.drainingStates]);
+    if (states.size === 0) {
+      if (this.lastSpawnedPid) killProcessGroup(this.lastSpawnedPid, "SIGKILL");
       this._shutdownPromise = Promise.resolve();
       return this._shutdownPromise;
     }
-
-    this._shutdownPromise = new Promise((resolve) => {
-      let finished = false;
-      let termTimer = null;
-      let killTimer = null;
-
-      const done = () => {
-        if (finished) {
-          return;
-        }
-        finished = true;
-        if (termTimer) {
-          clearTimeout(termTimer);
-        }
-        if (killTimer) {
-          clearTimeout(killTimer);
-        }
-        if (this.child === child) {
-          this.child = null;
-        }
-        if (this.exitingChild === child) {
-          this.exitingChild = null;
-        }
-        resolve();
-      };
-
-      child.once("close", done);
-      child.once("exit", done);
-
-      try {
-        if (child.stdin && !child.stdin.destroyed) {
-          child.stdin.end();
-        }
-      } catch {
-        // Ignore stdin end errors during shutdown.
-      }
-
-      termTimer = setTimeout(() => {
-        if (finished) {
-          return;
-        }
-        killProcessGroup(child, "SIGTERM");
-      }, this.eofGraceMs);
-      if (typeof termTimer.unref === "function") {
-        termTimer.unref();
-      }
-
-      killTimer = setTimeout(() => {
-        if (finished) {
-          return;
-        }
-        killProcessGroup(child, "SIGKILL");
-        done();
-      }, this.eofGraceMs + this.killGraceMs);
-      if (typeof killTimer.unref === "function") {
-        killTimer.unref();
-      }
-    });
-
+    this._shutdownPromise = Promise.all(Array.from(states, (st) => this._shutdownOneState(st))).then(() => {});
     return this._shutdownPromise;
   }
 }

@@ -2,6 +2,21 @@
 
 All notable changes to **Hermes Twin** are documented in this file.
 
+## [0.1.9] - 2026-11-28
+
+### Fixed (Full-Stack Adversarial Review Remediation — 6 P0s, 15 P1s, 6 P2s)
+- **Cloud `hermes-phone-twin` & `hermes-acp-bridge`**:
+  - Allow `"gui"` (Desktop/WebUI/Android) and `"acp"` sessions in `TRUSTED_CONTROL_SURFACES` and `"cron"`/`"oneshot"` in non-messaging surfaces while gating `agenthub_*` on `trusted_tool_surface()` and `phone_*` / `schedule_*` (with `check_fn`) on `trusted_or_cron_surface()` so external webhooks/API turns cannot invoke privileged tools.
+  - Keep chronological `order="latest"` message slices un-reversed and request `include_compacted=1` in `hermes_api.mjs`; default `defaultCwd` to `"."`, resolve omitted `cwd` via `session/list` on `session/load`, strip/restore `hermes:` & `hermes_` prefixes, translate `_meta.{model,permissionMode}`, drain stdin EOF before shutdown, and clean up `-child.pid` process groups on exit.
+  - Migrate Bot Chat `Watcher` and cron lineage lookup to `persistence_assembly` (with `SessionDB` & SQLite fallbacks) for Hermes `>=0.21.5`, recompute `next_cursor` when `_bounded_json` trims `events`, set `trust_env=False` on local/Tailnet/self-hosted `httpx` clients, harden special-use IPv6 & connect-time DNS pinning in `push.py`, preserve cross-profile `devices.json` entries, align naive/aware schedule conflict timezones, match `VScreenWakeStore` consumption by `event_id`, reject leading `"-"` on positional VScreen args, and close `HTTPError` sockets on retry in `deploy/deepgram-stt.py`.
+- **Android Shizuku, VirtualDisplay, Audio Capture, FGS & Permissions**:
+  - Use UID-matched `com.android.shell` / `root` context for privileged clipboard staging & readback (`IShizukuShellService.getClipboardText`) without clobbering clipboard in the background; preserve native Display 0 pixel resolution and `Display.getRealSize` logical dimensions so main-screen screenshots match `input tap` coordinates 1:1.
+  - Enforce `EXTERNAL_AGENT_VSCREEN` + verified sender/secret in `VScreenEventReceiver`, bind `PhoneTool.VScreenRun` advertisement to live `VScreenController.config.armed` (`disarmImmediate` before disk I/O), reject stale `#id` taps after intra-batch UI mutations (`15s` cache TTL), isolate `BiometricGuard` from `AppLockGate` (`ON_STOP` cancel), track & kill `:shizuku_shell` child processes on `destroy()`, clip off-screen UI bounds, and preserve static virtual-display frames on same-package relaunch.
+  - Add `Service.onTimeout` handlers to `PlaybackCaptureService` and `ChatService` (`targetSdk 36`), cancel `PlaybackCaptureService` scope on destroy, allow stopping from `Starting` phase, support `sharedUserId` apps, preserve in-memory resumable transcript checkpoints across recording switches, and fix Android 13–16 permission prompt tracking & partial visual media checks.
+- **Android AgentHub Client, Solum Schedule & Self-Hosted `ntfy` Push**:
+  - Migrate `host_generation` to `String` across `AgentHubRunner`/`AgentHubSession`/`AgentHubWireParser`/`AgentHubClient`/`AgentHubRepository` (fetching session detail when blank), support live `approval_requested`/`question_requested`/`question_resolved` nested payloads, reset `tracker.cursor = 0L` with immediate `after=0` retry on `page.truncated`, guard `AgentHubViewModel` polling on screen lifecycle, clear `isLoadingTranscript` on HTTP 401, and normalize blank `subagent_id` keys.
+  - Propagate monotonic `localOnly` onto `ScheduleEvent` and exclude `local_only` events from `syncUpcomingSnapshot`, drain notification spools in `<= 200`-file chunks with conflated urgent wakes, catch up missed pre-start alarms off the main thread (`goAsync`), load installed apps on `Dispatchers.IO`, surface cloud sync errors honestly in `ScheduleViewModel.syncNow()`, validate `NtfyConfigDialog` URLs so private `ntfyToken` never falls back to `https://ntfy.sh`, and reconnect `PushListener` on `PushStore.changes`.
+
 ## [0.1.8] - 2026-11-27
 
 ### Added

@@ -259,7 +259,7 @@ class ShizukuManager(
                     }
 
                     if (staleCallback) {
-                        runCatching { Shizuku.unbindUserService(userServiceArgs, this, true) }
+                        runCatching { Shizuku.unbindUserService(userServiceArgs, this, false) }
                         deferred.complete(null)
                         return
                     }
@@ -293,7 +293,7 @@ class ShizukuManager(
                     }
                     if (!stillActive) {
                         runCatching { service.unlinkToDeath(recipient, 0) }
-                        runCatching { Shizuku.unbindUserService(userServiceArgs, this, true) }
+                        runCatching { Shizuku.unbindUserService(userServiceArgs, this, false) }
                         deferred.complete(null)
                         return
                     }
@@ -493,7 +493,7 @@ class ShizukuManager(
         ShizukuUiDumpOutput(error = "BINDER_DEAD")
     }
 
-    /** Writes [text] to the system clipboard from privileged `uid=2000` with readback verification. */
+    /** Writes [text] to the system clipboard from privileged `uid=2000` / `uid=0` with readback verification. */
     suspend fun setClipboardText(text: String): Boolean = withContext(Dispatchers.IO) {
         for (attempt in 0..1) {
             val svc = getService() ?: return@withContext false
@@ -516,6 +516,31 @@ class ShizukuManager(
             }
         }
         false
+    }
+
+    /** Reads current plain-text clipboard via privileged `uid=2000` / `uid=0` UserService, or null if empty/unavailable. */
+    suspend fun getClipboardText(): String? = withContext(Dispatchers.IO) {
+        for (attempt in 0..1) {
+            val svc = getService() ?: return@withContext null
+            val svcBinder = runCatching { svc.asBinder() }.getOrNull()
+            try {
+                return@withContext svc.getClipboardText()
+            } catch (e: TransactionTooLargeException) {
+                safeLogWarn("Shizuku getClipboardText exceeded Binder limit", e)
+                return@withContext null
+            } catch (e: DeadObjectException) {
+                safeLogWarn("Shizuku binder died during getClipboardText (attempt=$attempt)", e)
+                clearBoundServiceIfMatches(svcBinder, null, "Shizuku UserService died during clipboard read.")
+            } catch (e: RemoteException) {
+                safeLogWarn("Shizuku RemoteException during getClipboardText", e)
+                clearBoundServiceIfMatches(svcBinder, null, "Shizuku RemoteException during clipboard read.")
+                return@withContext null
+            } catch (e: Exception) {
+                safeLogWarn("Shizuku getClipboardText failed", e)
+                return@withContext null
+            }
+        }
+        null
     }
 
     /** Cleanly unbinds the active [ShizukuShellUserService] connection and unlinks death recipients. */

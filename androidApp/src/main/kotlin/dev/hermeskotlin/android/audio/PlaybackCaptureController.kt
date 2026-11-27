@@ -154,12 +154,18 @@ internal class PlaybackCaptureController internal constructor(
     }
 
     fun stop() {
-        val id = state.value.requestId ?: return
+        val snapshot = state.value
+        val id = snapshot.requestId ?: return
+        if (snapshot.phase == CapturePhase.Starting) {
+            setIdle(id, snapshot.recordings, null)
+        }
         try {
             stopper.stop(id)
         } catch (error: RuntimeException) {
             logWarn("Could not send playback capture stop", error)
-            notice(CaptureIssue.CaptureFailed)
+            if (snapshot.phase != CapturePhase.Starting) {
+                notice(CaptureIssue.CaptureFailed)
+            }
         }
     }
 
@@ -180,15 +186,34 @@ internal class PlaybackCaptureController internal constructor(
     }
 
     fun loadSavedTranscript(recording: PlaybackRecording) {
+        val restoredFromCheckpoint = synchronized(transcriptionLock) {
+            if (transcriptionJob?.isActive == true) return
+            val saved = checkpoint?.takeIf { it.recordingId == recording.id } ?: return@synchronized null
+            val partialText = saved.text.toString().ifBlank { null }
+            TranscriptState(
+                recordingId = recording.id,
+                busy = false,
+                processedSeconds = elapsedSeconds(saved.nextByte),
+                text = partialText,
+                partial = partialText != null,
+                resumable = saved.nextByte > WAV_HEADER_SIZE || saved.lastIssue != null,
+                issue = saved.lastIssue,
+            )
+        }
+        if (restoredFromCheckpoint != null) {
+            _transcript.value = restoredFromCheckpoint
+            return
+        }
         val current = _transcript.value
         if (current?.recordingId == recording.id) return
-        if (current?.busy == true) return
         if (!recording.hasTranscript) return
         scope.launch(ioDispatcher) {
             val savedText = store.readTranscript(recording) ?: return@launch
-            _transcript.update { existing ->
-                if (existing?.busy == true || existing?.recordingId == recording.id) existing
-                else TranscriptState(
+            synchronized(transcriptionLock) {
+                if (transcriptionJob?.isActive == true || checkpoint?.recordingId == recording.id) return@launch
+                val existing = _transcript.value
+                if (existing?.busy == true || existing?.recordingId == recording.id) return@launch
+                _transcript.value = TranscriptState(
                     recordingId = recording.id,
                     busy = false,
                     processedSeconds = recording.durationSeconds,
@@ -308,6 +333,7 @@ internal class PlaybackCaptureController internal constructor(
                                     .append(result.value)
                             }
                             else -> {
+                                saved.lastIssue = TranscriptIssue.GatewayFailed
                                 val partialText = text.toString().ifBlank { null }
                                 publishIfActive(runToken) {
                                     initial.copy(
@@ -324,6 +350,7 @@ internal class PlaybackCaptureController internal constructor(
                         }
                     }
                     saved.nextByte = input.filePointer
+                    saved.lastIssue = null
                     publishIfActive(runToken) {
                         initial.copy(
                             processedSeconds = elapsedSeconds(saved.nextByte),
@@ -367,6 +394,7 @@ internal class PlaybackCaptureController internal constructor(
             val userCancelled = synchronized(transcriptionLock) { cancelRequestedToken == runToken }
             if (userCancelled) {
                 val saved = activeCheckpoint
+                saved?.lastIssue = TranscriptIssue.Cancelled
                 val partialText = saved?.text?.toString()?.ifBlank { null }
                 val nextByte = saved?.nextByte ?: WAV_HEADER_SIZE
                 publishIfActive(runToken) {
@@ -384,6 +412,7 @@ internal class PlaybackCaptureController internal constructor(
         } catch (error: Exception) {
             logWarn("Playback transcription failed", error)
             val saved = activeCheckpoint
+            saved?.lastIssue = TranscriptIssue.GatewayFailed
             val partialText = saved?.text?.toString()?.ifBlank { null }
             val nextByte = saved?.nextByte ?: WAV_HEADER_SIZE
             publishIfActive(runToken) {
@@ -431,6 +460,7 @@ internal class PlaybackCaptureController internal constructor(
         val recordingId: String,
         val target: PlaybackGatewayTarget,
         var nextByte: Long = WAV_HEADER_SIZE,
+        var lastIssue: TranscriptIssue? = null,
         val text: StringBuilder = StringBuilder(),
     )
 

@@ -349,18 +349,19 @@ def _continues(source: Optional[str], model_config: Optional[str]) -> bool:
     )
 
 
-def _compression_tip(home: Path, conn: sqlite3.Connection, session_id: str) -> str:
-    try:
-        from hermes_state import SessionDB
-        db = SessionDB(db_path=home / "state.db", read_only=True)
-        try:
-            return db.get_compression_tip(session_id) or session_id
-        finally:
-            db.close()
-    except Exception as exc:
-        log.debug("phone-twin: SessionDB fallback for compression tip: %s", type(exc).__name__)
+def _is_lock_error(exc: BaseException) -> bool:
+    msg = str(exc).lower()
+    return "locked" in msg or "busy" in msg or type(exc).__name__ == "StoreContention"
+
+
+def _compression_tip_sql(conn: sqlite3.Connection, session_id: str) -> str:
     columns = {row[1] for row in conn.execute("PRAGMA table_info(sessions)")}
+    if "parent_session_id" not in columns or "end_reason" not in columns:
+        return session_id
+    src_col = "source" if "source" in columns else "NULL"
     config = "model_config" if "model_config" in columns else "NULL"
+    ended_col = "ended_at" if "ended_at" in columns else "NULL"
+    started_col = "started_at" if "started_at" in columns else "NULL"
     active = "last_activity_at" if "last_activity_at" in columns else "NULL"
     said = (
         "(SELECT MAX(timestamp) FROM messages WHERE session_id = sessions.id)"
@@ -373,7 +374,7 @@ def _compression_tip(home: Path, conn: sqlite3.Connection, session_id: str) -> s
         if not row or row[0] != "compression":
             return session_id
         children = conn.execute(
-            f"SELECT id, source, {config}, end_reason, ended_at, started_at, {active}, {said} FROM sessions"
+            f"SELECT id, {src_col}, {config}, end_reason, {ended_col}, {started_col}, {active}, {said} FROM sessions"
             " WHERE parent_session_id = ?",
             (session_id,),
         ).fetchall()
@@ -390,6 +391,40 @@ def _compression_tip(home: Path, conn: sqlite3.Connection, session_id: str) -> s
             ),
         )[0]
         seen.add(session_id)
+
+
+def _compression_tip(home: Path, conn: sqlite3.Connection, session_id: str) -> str:
+    db_path = home / "state.db"
+    try:
+        from persistence_assembly import open_persistence_reader, profile_scope
+
+        scope = profile_scope(home=home)
+        with open_persistence_reader(scope.profile_dir if (scope.profile_dir / "state.db").is_file() else db_path) as store:
+            return str(store.lineage.tip(session_id) or session_id)
+    except ImportError:
+        pass
+    except Exception as exc:
+        if _is_lock_error(exc):
+            raise
+        log.debug("phone-twin: persistence_assembly fallback for compression tip: %s", type(exc).__name__)
+    try:
+        from hermes_state import SessionDB
+
+        if hasattr(SessionDB, "get_compression_tip"):
+            db = SessionDB(db_path=db_path, read_only=True)
+            try:
+                fn = getattr(db, "get_compression_tip", None)
+                if callable(fn):
+                    return fn(session_id) or session_id
+            finally:
+                db.close()
+    except ImportError:
+        pass
+    except Exception as exc:
+        if _is_lock_error(exc):
+            raise
+        log.debug("phone-twin: SessionDB fallback for compression tip: %s", type(exc).__name__)
+    return _compression_tip_sql(conn, session_id)
 
 
 def _ended_with(at: float, ended: Optional[float], reason: str, now: float) -> bool:

@@ -173,7 +173,7 @@ object ShizukuUiTreeParser {
                     if (detectedPackage.isEmpty() && pkg.isNotEmpty() && pkg != "com.android.systemui") {
                         detectedPackage = pkg
                     }
-                    parseNode(parser, ++orderCounter)?.let(candidates::add)
+                    parseNode(parser, ++orderCounter, width, height)?.let(candidates::add)
                 }
                 eventType = parser.next()
             }
@@ -248,14 +248,43 @@ object ShizukuUiTreeParser {
             }
     }
 
-    private fun parseNode(parser: XmlPullParser, order: Int): RawNode? {
+    internal fun intersectBounds(
+        rawX1: Int,
+        rawY1: Int,
+        rawX2: Int,
+        rawY2: Int,
+        screenWidth: Int,
+        screenHeight: Int,
+    ): IntArray? {
+        if (rawX2 <= rawX1 || rawY2 <= rawY1) return null
+        if (screenWidth <= 0 || screenHeight <= 0) {
+            return intArrayOf(rawX1, rawY1, rawX2, rawY2)
+        }
+        val x1 = rawX1.coerceAtLeast(0)
+        val y1 = rawY1.coerceAtLeast(0)
+        val x2 = rawX2.coerceAtMost(screenWidth)
+        val y2 = rawY2.coerceAtMost(screenHeight)
+        if (x2 <= x1 || y2 <= y1) return null
+        return intArrayOf(x1, y1, x2, y2)
+    }
+
+    private fun parseNode(
+        parser: XmlPullParser,
+        order: Int,
+        screenWidth: Int,
+        screenHeight: Int,
+    ): RawNode? {
         val boundsStr = parser.getAttributeValue(null, "bounds").orEmpty()
         val match = BOUNDS_REGEX.matchEntire(boundsStr.trim()) ?: return null
-        val x1 = match.groupValues[1].toIntOrNull() ?: return null
-        val y1 = match.groupValues[2].toIntOrNull() ?: return null
-        val x2 = match.groupValues[3].toIntOrNull() ?: return null
-        val y2 = match.groupValues[4].toIntOrNull() ?: return null
-        if (x2 <= x1 || y2 <= y1) return null
+        val rawX1 = match.groupValues[1].toIntOrNull() ?: return null
+        val rawY1 = match.groupValues[2].toIntOrNull() ?: return null
+        val rawX2 = match.groupValues[3].toIntOrNull() ?: return null
+        val rawY2 = match.groupValues[4].toIntOrNull() ?: return null
+        val clipped = intersectBounds(rawX1, rawY1, rawX2, rawY2, screenWidth, screenHeight) ?: return null
+        val x1 = clipped[0]
+        val y1 = clipped[1]
+        val x2 = clipped[2]
+        val y2 = clipped[3]
 
         val enabled = parser.getAttributeValue(null, "enabled") != "false"
         if (!enabled) return null

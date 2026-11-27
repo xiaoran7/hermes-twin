@@ -1,11 +1,13 @@
 package dev.hermeskotlin.core.agenthub
 
+import dev.hermeskotlin.core.network.HermesJson
 import dev.hermeskotlin.core.network.createHttpClient
 import dev.hermeskotlin.core.storage.InMemoryKeyValueStore
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.MockEngineConfig
 import io.ktor.client.engine.mock.MockRequestHandleScope
 import io.ktor.client.engine.mock.respond
+import io.ktor.client.engine.mock.toByteArray
 import io.ktor.client.request.HttpRequestData
 import io.ktor.client.request.HttpResponseData
 import io.ktor.http.HttpHeaders
@@ -13,6 +15,7 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -20,6 +23,8 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -318,5 +323,126 @@ class AgentHubRepositoryAuthTest {
         assertTrue(repo.loginWithPassword("https://hub.example.com", "alice@example.com", "pw").isSuccess)
         assertTrue(repo.snapshot.value.sessions.isEmpty(), "Switching Bearer -> Cookie on same origin must reset snapshot.")
         assertEquals(0, repo.trackedSessionCount(), "Switching Bearer -> Cookie on same origin must clear trackers.")
+    }
+
+    @Test
+    fun resolveHostGenerationFetchesSessionDetailWhenCacheIsBlank() = runTest {
+        var detailCalls = 0
+        val postedGenerations = mutableListOf<String>()
+        val client = mockClient { request ->
+            when (request.url.encodedPath) {
+                "/v3/remote/sessions/r-1/s-live" -> {
+                    detailCalls++
+                    respond(
+                        """{"binding":{"hub_session_id":"s-live","provider":"codex","host_generation":"gen-uuid-9001"}}""",
+                        HttpStatusCode.OK,
+                        jsonHeaders,
+                    )
+                }
+                "/v3/remote/runners/r-1/commands" -> {
+                    val env = HermesJson.parseToJsonElement(request.body.toByteArray().decodeToString()).jsonObject
+                    postedGenerations += env["host_generation"]?.jsonPrimitive?.content.orEmpty()
+                    respond("""{"ok":true,"status":"accepted"}""", HttpStatusCode.OK, jsonHeaders)
+                }
+                "/v3/remote/events" -> respond("""{"events":[],"has_more":false}""", HttpStatusCode.OK, jsonHeaders)
+                else -> respond("""{"runners":[],"sessions":[]}""", HttpStatusCode.OK, jsonHeaders)
+            }
+        }
+        val repo = AgentHubRepository(client, AgentHubConfigStore(InMemoryKeyValueStore()))
+        repo.saveConfig(AgentHubConfig(baseUrl = "https://hub.example.com", bearerToken = "tok-live"))
+
+        val sendRes = repo.sendPrompt("r-1", "s-live", "Check status", hostGeneration = "")
+        assertTrue(sendRes.isSuccess)
+        assertEquals(1, detailCalls, "Must fetch session detail before command when cached hostGeneration is blank.")
+        assertEquals(listOf("gen-uuid-9001"), postedGenerations)
+    }
+
+    @Test
+    fun truncatedEmptyPageResetsCursorToZeroAndRecoversWithoutInfiniteLoop() = runTest {
+        val seenAfterParams = mutableListOf<String?>()
+        val client = mockClient { request ->
+            when (request.url.encodedPath) {
+                "/v3/remote/events" -> {
+                    val after = request.url.parameters["after"]
+                    seenAfterParams += after
+                    when (seenAfterParams.size) {
+                        1 -> respond(
+                            """{"events":[{"cursor":500,"kind":"user","text":"Before restart"}],"next_after":500,"has_more":false}""",
+                            HttpStatusCode.OK,
+                            jsonHeaders,
+                        )
+                        2 -> respond(
+                            """{"truncated":true,"events":[],"next_after":12,"has_more":false}""",
+                            HttpStatusCode.OK,
+                            jsonHeaders,
+                        )
+                        3 -> respond(
+                            """{"truncated":false,"events":[{"cursor":12,"kind":"assistant","text":"Recovered after restart"}],"next_after":12,"has_more":false}""",
+                            HttpStatusCode.OK,
+                            jsonHeaders,
+                        )
+                        else -> respond(
+                            """{"truncated":false,"events":[],"next_after":12,"has_more":false}""",
+                            HttpStatusCode.OK,
+                            jsonHeaders,
+                        )
+                    }
+                }
+                else -> respond("""{}""", HttpStatusCode.OK, jsonHeaders)
+            }
+        }
+        val repo = AgentHubRepository(client, AgentHubConfigStore(InMemoryKeyValueStore()))
+        repo.saveConfig(AgentHubConfig(baseUrl = "https://hub.example.com", bearerToken = "tok-live"))
+
+        val initial = repo.pollSessionEvents("r-1", "s-trunc").getOrThrow()
+        assertEquals(500L, initial.lastSeq)
+
+        val recovered = repo.pollSessionEvents("r-1", "s-trunc").getOrThrow()
+        assertEquals<List<String?>>(listOf("0", "500", "0"), seenAfterParams, "Truncated empty response must immediately retry once with after=0")
+        assertEquals(12L, recovered.lastSeq)
+        assertEquals(1, recovered.items.size)
+
+        // Subsequent poll uses cursor=12 rather than stale 500 or looping at 0.
+        repo.pollSessionEvents("r-1", "s-trunc").getOrThrow()
+        assertEquals("12", seenAfterParams.last())
+    }
+
+    @Test
+    fun cancelledLeaderFetchDoesNotClearIsRefreshingWhileReplacementLeaderIsActive() = runTest {
+        val call1Started = CompletableDeferred<Unit>()
+        val call1Gate = CompletableDeferred<Unit>()
+        val call2Started = CompletableDeferred<Unit>()
+        val call2Gate = CompletableDeferred<Unit>()
+        var calls = 0
+
+        val client = mockClient {
+            when (++calls) {
+                1 -> {
+                    call1Started.complete(Unit)
+                    call1Gate.await()
+                }
+                2 -> {
+                    call2Started.complete(Unit)
+                    call2Gate.await()
+                }
+            }
+            respond("""{"runners":[],"sessions":[]}""", HttpStatusCode.OK, jsonHeaders)
+        }
+        val repo = AgentHubRepository(client, AgentHubConfigStore(InMemoryKeyValueStore()))
+        repo.saveConfig(AgentHubConfig(baseUrl = "https://hub.example.com", bearerToken = "tok"))
+
+        val leader1 = launch { repo.pollSnapshotIfIdle() }
+        call1Started.await()
+        assertTrue(repo.isRefreshingSnapshot.value)
+
+        val leader2 = async { repo.refreshSnapshot() }
+        runCurrent()
+        leader1.cancelAndJoin()
+        call2Started.await()
+
+        assertTrue(repo.isRefreshingSnapshot.value, "isRefreshingSnapshot must remain true while replacement leader is in flight")
+        call2Gate.complete(Unit)
+        assertTrue(leader2.await().isSuccess)
+        assertFalse(repo.isRefreshingSnapshot.value)
     }
 }

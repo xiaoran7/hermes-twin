@@ -14,13 +14,16 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import dev.hermeskotlin.android.R
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 
 /**
  * Faithful Android port of Solum's `AlarmReceiver`.
  *
  * Fires at a scheduled reminder's trigger timestamp even when the app process has been killed:
  * posts a high-importance notification on [CHANNEL_ID] using strings baked into the alarm intent,
- * then removes the one-shot item from `alarm-schedule.json` so a subsequent reboot never re-arms it.
+ * then removes the one-shot item from `alarm-schedule.json` off the Main Thread via [goAsync] so
+ * `fd.sync()` never blocks the UI thread and subsequent reboots never re-arm fired alarms.
  */
 class TwinAlarmReceiver : BroadcastReceiver() {
 
@@ -33,6 +36,24 @@ class TwinAlarmReceiver : BroadcastReceiver() {
             ?.takeIf { it.isNotBlank() } ?: DEFAULT_TITLE
         val body = intent.getStringExtra(TwinAlarmScheduler.EXTRA_BODY).orEmpty()
 
+        val appContext = context.applicationContext
+        val pendingResult = goAsync()
+        bgExecutor.execute {
+            try {
+                deliverAndMarkFired(appContext, id, eventStartMs, title, body)
+            } finally {
+                pendingResult?.finish()
+            }
+        }
+    }
+
+    private fun deliverAndMarkFired(
+        context: Context,
+        id: Long,
+        eventStartMs: Long,
+        title: String,
+        body: String,
+    ) {
         ensureChannel(context)
 
         val launch = context.packageManager.getLaunchIntentForPackage(context.packageName)
@@ -85,6 +106,10 @@ class TwinAlarmReceiver : BroadcastReceiver() {
         private const val CHANNEL_NAME = "日程闹钟提醒"
         private const val CHANNEL_DESCRIPTION = "本地离线日程与用户确认日程的准时提醒"
         private const val DEFAULT_TITLE = "日程提醒"
+
+        private val bgExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "hermes-alarm-fire").apply { isDaemon = true }
+        }
 
         /** Creates or updates the high-importance reminder channel; safe to call at app startup. */
         fun ensureChannel(context: Context) {

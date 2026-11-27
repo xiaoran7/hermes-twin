@@ -105,16 +105,78 @@ def bot_chat_tip(home: Path) -> Optional[str]:
     db_path = home / "state.db"
     if not db_path.is_file():
         return None
+    resolved_id: Optional[str] = None
+    try:
+        from persistence_assembly import open_persistence_reader, profile_scope
+
+        scope = profile_scope(home=home)
+        target = scope.profile_dir if (scope.profile_dir / "state.db").is_file() else db_path
+        with open_persistence_reader(target) as store:
+            sid = store.sessions.resolve_by_title(BOT_CHAT_TITLE)
+            if not sid:
+                return None
+            return str(store.lineage.tip(sid) or sid)
+    except ImportError:
+        pass
+    except Exception as exc:
+        if cron._is_lock_error(exc):
+            raise
+        log.debug("phone-twin: persistence_assembly fallback for bot_chat_tip: %s", type(exc).__name__)
+
     try:
         from hermes_state import SessionDB
+
+        if hasattr(SessionDB, "resolve_session_by_title") or hasattr(SessionDB, "get_session_by_title"):
+            db = SessionDB(db_path=db_path, read_only=True)
+            try:
+                resolve_fn = getattr(db, "resolve_session_by_title", None) or getattr(db, "get_session_by_title", None)
+                if callable(resolve_fn):
+                    found = resolve_fn(BOT_CHAT_TITLE)
+                    resolved_id = (
+                        found.get("id")
+                        if isinstance(found, dict)
+                        else (str(found) if isinstance(found, str) and found else None)
+                    )
+                    if not resolved_id:
+                        return None
+                    tip_fn = getattr(db, "get_compression_tip", None)
+                    if callable(tip_fn):
+                        return tip_fn(resolved_id) or resolved_id
+            finally:
+                db.close()
     except ImportError:
-        return None
-    db = SessionDB(db_path=db_path, read_only=True)
+        pass
+    except Exception as exc:
+        if cron._is_lock_error(exc):
+            raise
+        log.debug("phone-twin: SessionDB fallback for bot_chat_tip: %s", type(exc).__name__)
+
+    uri = f"file:{db_path.as_posix()}?mode=ro"
+    conn = sqlite3.connect(uri, uri=True, timeout=2.0)
     try:
-        row = db.get_session_by_title(BOT_CHAT_TITLE)
-        return db.get_compression_tip(row["id"]) if row else None
+        if not resolved_id:
+            if not conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sessions'").fetchone():
+                return None
+            cols = {row[1] for row in conn.execute("PRAGMA table_info(sessions)")}
+            if "id" not in cols or "title" not in cols:
+                return None
+            where = ["title = ?"]
+            if "archived" in cols:
+                if "auto_archived" in cols:
+                    where.append("(COALESCE(archived, 0) = 0 OR COALESCE(auto_archived, 0) != 0)")
+                else:
+                    where.append("COALESCE(archived, 0) = 0")
+            order = "started_at DESC, id DESC" if "started_at" in cols else "rowid DESC"
+            row = conn.execute(
+                f"SELECT id FROM sessions WHERE {' AND '.join(where)} ORDER BY {order} LIMIT 1",
+                (BOT_CHAT_TITLE,),
+            ).fetchone()
+            if not row or not row[0]:
+                return None
+            resolved_id = str(row[0])
+        return cron._compression_tip_sql(conn, resolved_id)
     finally:
-        db.close()
+        conn.close()
 
 
 def bot_label(home: Path, profile: str) -> str:
@@ -293,7 +355,7 @@ class Watcher:
             loaded = self.store.marks()
             with self._marks_lock:
                 self._marks = loaded
-            with httpx.Client(timeout=httpx.Timeout(15.0, connect=10.0), follow_redirects=False) as client:
+            with push.new_ntfy_client(self.ntfy) as client:
                 while not self._stop.is_set():
                     try:
                         self.poll(client)

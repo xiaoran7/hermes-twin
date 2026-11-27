@@ -104,7 +104,7 @@ fun AgentHubScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
 
     LifecycleStartEffect(viewModel) {
-        viewModel.startPolling()
+        viewModel.onScreenStarted()
         onStopOrDispose { viewModel.stopPolling() }
     }
 
