@@ -10,24 +10,29 @@ import dev.hermeskotlin.core.network.ApiResult
 import dev.hermeskotlin.core.profiles.ProfileStore
 import dev.hermeskotlin.core.voice.AudioApi
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.RandomAccessFile
 import java.util.UUID
+import kotlin.coroutines.coroutineContext
 
 internal enum class CapturePhase { Loading, Idle, Starting, Recording, Saving }
-internal enum class CaptureIssue { PermissionDenied, CaptureFailed, SaveFailed, ExportFailed }
-internal enum class TranscriptIssue { NoGateway, GatewayFailed, NoSpeech }
+internal enum class CaptureIssue { PermissionDenied, CaptureFailed, SaveFailed, ExportFailed, DeleteFailed }
+internal enum class TranscriptIssue { NoGateway, GatewayFailed, NoSpeech, Cancelled }
 
 internal data class CaptureState(
     val phase: CapturePhase = CapturePhase.Loading,
     val requestId: String? = null,
     val packageName: String? = null,
     val seconds: Long = 0,
+    val hasSignal: Boolean = false,
     val recordings: List<PlaybackRecording> = emptyList(),
     val issue: CaptureIssue? = null,
 )
@@ -37,28 +42,94 @@ internal data class TranscriptState(
     val busy: Boolean = true,
     val processedSeconds: Long = 0,
     val text: String? = null,
+    val partial: Boolean = false,
+    val resumable: Boolean = false,
     val issue: TranscriptIssue? = null,
 )
 
-/** Owns recording status across activity recreation. Upload happens only after an explicit transcription request. */
-internal class PlaybackCaptureController(
-    private val context: Context,
-    private val store: PlaybackRecordingStore,
-    private val scope: CoroutineScope,
+internal fun interface PlaybackCaptureStarter {
+    fun start(id: String, packageName: String, consent: Intent)
+}
+
+internal fun interface PlaybackCaptureStopper {
+    fun stop(id: String)
+}
+
+internal data class PlaybackGatewayTarget(
+    val gateway: GatewayUrl,
+    val profile: String?,
+)
+
+internal interface PlaybackTranscriber {
+    suspend fun resolveTarget(): PlaybackGatewayTarget?
+    suspend fun transcribe(target: PlaybackGatewayTarget, wavBytes: ByteArray): ApiResult<String>
+}
+
+private class GatewayPlaybackTranscriber(
     private val audio: AudioApi,
     private val gateways: GatewayRepository,
     private val profiles: ProfileStore,
+) : PlaybackTranscriber {
+    override suspend fun resolveTarget(): PlaybackGatewayTarget? {
+        val gateway = gateways.current()?.gatewayUrl ?: return null
+        return PlaybackGatewayTarget(gateway, profiles.get(gateway))
+    }
+
+    override suspend fun transcribe(target: PlaybackGatewayTarget, wavBytes: ByteArray): ApiResult<String> =
+        audio.transcribe(target.gateway, wavBytes, "audio/wav", target.profile)
+}
+
+/** Owns recording status across activity recreation. Upload happens only after an explicit transcription request. */
+internal class PlaybackCaptureController internal constructor(
+    private val store: PlaybackRecordingStore,
+    private val scope: CoroutineScope,
+    private val ioDispatcher: CoroutineDispatcher,
+    private val starter: PlaybackCaptureStarter,
+    private val stopper: PlaybackCaptureStopper,
+    private val transcriber: PlaybackTranscriber,
+    private val logWarn: (String, Throwable) -> Unit = { message, error -> Log.w(TAG, message, error) },
 ) {
+    constructor(
+        context: Context,
+        store: PlaybackRecordingStore,
+        scope: CoroutineScope,
+        audio: AudioApi,
+        gateways: GatewayRepository,
+        profiles: ProfileStore,
+    ) : this(
+        store = store,
+        scope = scope,
+        ioDispatcher = Dispatchers.IO,
+        starter = PlaybackCaptureStarter { id, packageName, consent ->
+            ContextCompat.startForegroundService(context, PlaybackCaptureService.startIntent(context, id, packageName, consent))
+        },
+        stopper = PlaybackCaptureStopper { id ->
+            context.startService(PlaybackCaptureService.stopIntent(context, id))
+        },
+        transcriber = GatewayPlaybackTranscriber(audio, gateways, profiles),
+    )
+
     private val _state = MutableStateFlow(CaptureState())
     val state = _state.asStateFlow()
     private val _transcript = MutableStateFlow<TranscriptState?>(null)
     val transcript = _transcript.asStateFlow()
+
+    private val transcriptionLock = Any()
     private var checkpoint: TranscriptCheckpoint? = null
+    private var transcriptionJob: Job? = null
+    private var activeRunToken: String? = null
+    private var cancelRequestedToken: String? = null
 
     init {
-        scope.launch(Dispatchers.IO) {
+        scope.launch(ioDispatcher) {
             val recordings = store.list(recover = true)
-            _state.value = CaptureState(phase = CapturePhase.Idle, recordings = recordings)
+            _state.update { current ->
+                if (current.phase == CapturePhase.Loading) {
+                    CaptureState(phase = CapturePhase.Idle, recordings = recordings)
+                } else {
+                    current
+                }
+            }
         }
     }
 
@@ -71,12 +142,13 @@ internal class PlaybackCaptureController(
             requestId = id,
             packageName = packageName,
             seconds = 0,
+            hasSignal = false,
             issue = null,
         )
         try {
-            ContextCompat.startForegroundService(context, PlaybackCaptureService.startIntent(context, id, packageName, consent))
+            starter.start(id, packageName, consent)
         } catch (error: RuntimeException) {
-            Log.w(TAG, "Could not start playback capture service", error)
+            logWarn("Could not start playback capture service", error)
             setIdle(id, previous.recordings, CaptureIssue.CaptureFailed)
         }
     }
@@ -84,17 +156,20 @@ internal class PlaybackCaptureController(
     fun stop() {
         val id = state.value.requestId ?: return
         try {
-            context.startService(PlaybackCaptureService.stopIntent(context, id))
+            stopper.stop(id)
         } catch (error: RuntimeException) {
-            Log.w(TAG, "Could not send playback capture stop", error)
+            logWarn("Could not send playback capture stop", error)
             notice(CaptureIssue.CaptureFailed)
         }
     }
 
     fun notice(issue: CaptureIssue) = _state.update { it.copy(issue = issue) }
 
-    fun progress(id: String, phase: CapturePhase, seconds: Long = 0) {
-        _state.update { if (it.requestId == id) it.copy(phase = phase, seconds = seconds) else it }
+    fun progress(id: String, phase: CapturePhase, seconds: Long = 0, hasSignal: Boolean = false) {
+        _state.update {
+            if (it.requestId == id) it.copy(phase = phase, seconds = seconds, hasSignal = it.hasSignal || hasSignal)
+            else it
+        }
     }
 
     fun setIdle(id: String, recordings: List<PlaybackRecording>, issue: CaptureIssue?) {
@@ -104,30 +179,125 @@ internal class PlaybackCaptureController(
         }
     }
 
-    fun transcribe(recording: PlaybackRecording) {
-        if (_transcript.value?.busy == true || recording.silent) return
-        val initial = TranscriptState(recording.id)
-        _transcript.value = initial
-        scope.launch(Dispatchers.IO) {
-            try {
-                val gateway = gateways.current()?.gatewayUrl
-                if (gateway == null) {
-                    _transcript.value = initial.copy(busy = false, issue = TranscriptIssue.NoGateway)
-                    return@launch
+    fun loadSavedTranscript(recording: PlaybackRecording) {
+        val current = _transcript.value
+        if (current?.recordingId == recording.id) return
+        if (current?.busy == true) return
+        if (!recording.hasTranscript) return
+        scope.launch(ioDispatcher) {
+            val savedText = store.readTranscript(recording) ?: return@launch
+            _transcript.update { existing ->
+                if (existing?.busy == true || existing?.recordingId == recording.id) existing
+                else TranscriptState(
+                    recordingId = recording.id,
+                    busy = false,
+                    processedSeconds = recording.durationSeconds,
+                    text = savedText,
+                    partial = false,
+                    resumable = false,
+                    issue = null,
+                )
+            }
+        }
+    }
+
+    fun cancelTranscription() {
+        val jobToCancel = synchronized(transcriptionLock) {
+            val job = transcriptionJob
+            if (job?.isActive == true) {
+                cancelRequestedToken = activeRunToken
+                job
+            } else {
+                null
+            }
+        }
+        jobToCancel?.cancel()
+    }
+
+    fun deleteRecording(recording: PlaybackRecording) {
+        if (_state.value.phase != CapturePhase.Idle) return
+        val jobToCancel = synchronized(transcriptionLock) {
+            if (checkpoint?.recordingId == recording.id) checkpoint = null
+            val sameTranscript = _transcript.value?.recordingId == recording.id
+            val job = if (sameTranscript && transcriptionJob?.isActive == true) {
+                activeRunToken = null
+                cancelRequestedToken = null
+                transcriptionJob
+            } else {
+                null
+            }
+            if (sameTranscript) _transcript.value = null
+            job
+        }
+        jobToCancel?.cancel()
+        scope.launch(ioDispatcher) {
+            val deleted = store.delete(recording)
+            val refreshed = store.list()
+            _state.update { current ->
+                if (current.phase == CapturePhase.Idle) {
+                    current.copy(
+                        recordings = refreshed,
+                        issue = if (deleted) null else CaptureIssue.DeleteFailed,
+                    )
+                } else {
+                    current
                 }
-                val profile = profiles.get(gateway)
-                val saved = checkpoint?.takeIf {
-                    it.recordingId == recording.id && it.gateway == gateway && it.profile == profile
-                } ?: TranscriptCheckpoint(recording.id, gateway, profile)
-                checkpoint = saved
-                val text = saved.text
-                RandomAccessFile(recording.file, "r").use { input ->
-                    input.seek(saved.nextByte)
-                    _transcript.value = initial.copy(processedSeconds = elapsedSeconds(saved.nextByte))
-                    while (true) {
-                        val start = elapsedSeconds(input.filePointer)
-                        val chunk = input.readPlaybackChunk() ?: break
-                        when (val result = audio.transcribe(gateway, chunk, "audio/wav", profile)) {
+            }
+        }
+    }
+
+    fun transcribe(recording: PlaybackRecording, forceRestart: Boolean = false) {
+        if (recording.silent) return
+        val runToken = UUID.randomUUID().toString()
+        val initial = TranscriptState(recording.id)
+        synchronized(transcriptionLock) {
+            if (transcriptionJob?.isActive == true) return
+            if (forceRestart && checkpoint?.recordingId == recording.id) {
+                checkpoint = null
+            }
+            activeRunToken = runToken
+            cancelRequestedToken = null
+            _transcript.value = initial
+            transcriptionJob = scope.launch(ioDispatcher) {
+                runTranscription(recording, runToken, initial)
+            }
+        }
+    }
+
+    private suspend fun runTranscription(
+        recording: PlaybackRecording,
+        runToken: String,
+        initial: TranscriptState,
+    ) {
+        var activeCheckpoint: TranscriptCheckpoint? = null
+        try {
+            val target = transcriber.resolveTarget()
+            if (target == null) {
+                publishIfActive(runToken) { initial.copy(busy = false, issue = TranscriptIssue.NoGateway) }
+                return
+            }
+            val saved = synchronized(transcriptionLock) {
+                checkpoint?.takeIf {
+                    it.recordingId == recording.id && it.target == target
+                } ?: TranscriptCheckpoint(recording.id, target).also { checkpoint = it }
+            }
+            activeCheckpoint = saved
+            val text = saved.text
+            RandomAccessFile(recording.file, "r").use { input ->
+                input.seek(saved.nextByte)
+                publishIfActive(runToken) {
+                    initial.copy(
+                        processedSeconds = elapsedSeconds(saved.nextByte),
+                        text = text.toString().ifBlank { null },
+                        partial = text.isNotEmpty(),
+                    )
+                }
+                while (true) {
+                    coroutineContext.ensureActive()
+                    val start = elapsedSeconds(input.filePointer)
+                    val chunk = input.readPlaybackChunkInfo() ?: break
+                    if (chunk.hasSpeech) {
+                        when (val result = transcriber.transcribe(target, chunk.wav)) {
                             is ApiResult.Success -> if (result.value.isNotBlank()) {
                                 if (text.isNotEmpty()) text.append("\n\n")
                                 text.append("[")
@@ -138,36 +308,128 @@ internal class PlaybackCaptureController(
                                     .append(result.value)
                             }
                             else -> {
-                                _transcript.value = initial.copy(
-                                    busy = false,
-                                    processedSeconds = elapsedSeconds(saved.nextByte),
-                                    issue = TranscriptIssue.GatewayFailed,
-                                )
-                                return@launch
+                                val partialText = text.toString().ifBlank { null }
+                                publishIfActive(runToken) {
+                                    initial.copy(
+                                        busy = false,
+                                        processedSeconds = elapsedSeconds(saved.nextByte),
+                                        text = partialText,
+                                        partial = partialText != null,
+                                        resumable = true,
+                                        issue = TranscriptIssue.GatewayFailed,
+                                    )
+                                }
+                                return
                             }
                         }
-                        saved.nextByte = input.filePointer
-                        _transcript.value = initial.copy(processedSeconds = elapsedSeconds(saved.nextByte))
+                    }
+                    saved.nextByte = input.filePointer
+                    publishIfActive(runToken) {
+                        initial.copy(
+                            processedSeconds = elapsedSeconds(saved.nextByte),
+                            text = text.toString().ifBlank { null },
+                            partial = text.isNotEmpty(),
+                        )
                     }
                 }
-                checkpoint = null
-                _transcript.value = if (text.isNotEmpty()) initial.copy(busy = false, text = text.toString())
-                else initial.copy(busy = false, issue = TranscriptIssue.NoSpeech)
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Exception) {
-                Log.w(TAG, "Playback transcription failed", error)
-                _transcript.value = initial.copy(busy = false, issue = TranscriptIssue.GatewayFailed)
+            }
+            synchronized(transcriptionLock) {
+                if (checkpoint === saved) checkpoint = null
+            }
+            val completedText = text.toString().trim()
+            if (completedText.isNotEmpty()) {
+                runCatching { store.saveTranscript(recording, completedText) }
+                    .onFailure { logWarn("Could not persist playback transcript", it) }
+                markHasTranscript(recording.id)
+                publishIfActive(runToken) {
+                    initial.copy(
+                        busy = false,
+                        processedSeconds = recording.durationSeconds,
+                        text = completedText,
+                        partial = false,
+                        resumable = false,
+                        issue = null,
+                    )
+                }
+            } else {
+                publishIfActive(runToken) {
+                    initial.copy(
+                        busy = false,
+                        processedSeconds = recording.durationSeconds,
+                        text = null,
+                        partial = false,
+                        resumable = false,
+                        issue = TranscriptIssue.NoSpeech,
+                    )
+                }
+            }
+        } catch (error: CancellationException) {
+            val userCancelled = synchronized(transcriptionLock) { cancelRequestedToken == runToken }
+            if (userCancelled) {
+                val saved = activeCheckpoint
+                val partialText = saved?.text?.toString()?.ifBlank { null }
+                val nextByte = saved?.nextByte ?: WAV_HEADER_SIZE
+                publishIfActive(runToken) {
+                    initial.copy(
+                        busy = false,
+                        processedSeconds = elapsedSeconds(nextByte),
+                        text = partialText,
+                        partial = partialText != null,
+                        resumable = nextByte > WAV_HEADER_SIZE,
+                        issue = TranscriptIssue.Cancelled,
+                    )
+                }
+            }
+            throw error
+        } catch (error: Exception) {
+            logWarn("Playback transcription failed", error)
+            val saved = activeCheckpoint
+            val partialText = saved?.text?.toString()?.ifBlank { null }
+            val nextByte = saved?.nextByte ?: WAV_HEADER_SIZE
+            publishIfActive(runToken) {
+                initial.copy(
+                    busy = false,
+                    processedSeconds = elapsedSeconds(nextByte),
+                    text = partialText,
+                    partial = partialText != null,
+                    resumable = true,
+                    issue = TranscriptIssue.GatewayFailed,
+                )
+            }
+        } finally {
+            synchronized(transcriptionLock) {
+                if (activeRunToken == runToken) {
+                    activeRunToken = null
+                    cancelRequestedToken = null
+                    transcriptionJob = null
+                }
             }
         }
     }
 
-    private fun elapsedSeconds(position: Long) = (position - WAV_HEADER_SIZE) / PCM_BYTES_PER_SECOND
+    private fun publishIfActive(runToken: String, build: () -> TranscriptState) {
+        synchronized(transcriptionLock) {
+            if (activeRunToken == runToken) {
+                _transcript.value = build()
+            }
+        }
+    }
+
+    private fun markHasTranscript(recordingId: String) {
+        _state.update { current ->
+            current.copy(
+                recordings = current.recordings.map { item ->
+                    if (item.id == recordingId) item.copy(hasTranscript = true) else item
+                },
+            )
+        }
+    }
+
+    private fun elapsedSeconds(position: Long) = (position - WAV_HEADER_SIZE).coerceAtLeast(0L) / PCM_BYTES_PER_SECOND
 
     private data class TranscriptCheckpoint(
         val recordingId: String,
-        val gateway: GatewayUrl,
-        val profile: String?,
+        val target: PlaybackGatewayTarget,
         var nextByte: Long = WAV_HEADER_SIZE,
         val text: StringBuilder = StringBuilder(),
     )

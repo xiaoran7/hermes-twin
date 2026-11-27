@@ -131,8 +131,9 @@ class PlaybackCaptureService : Service() {
             draft = store.begin(packageName)
             recorder.startRecording()
             check(recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING)
-            controller.progress(id, CapturePhase.Recording)
+            controller.progress(id, CapturePhase.Recording, seconds = 0, hasSignal = false)
             var shownSeconds = 0L
+            var reportedSignal = false
             while (stopReason.get() == null) {
                 val count = recorder.read(samples, 0, samples.size, AudioRecord.READ_NON_BLOCKING)
                 when {
@@ -147,9 +148,11 @@ class PlaybackCaptureService : Service() {
                         draft.append(samples, count)
                         framesWritten += count
                         val seconds = framesWritten / PCM_SAMPLE_RATE
-                        if (seconds != shownSeconds) {
+                        val signalNow = draft.hasSignal
+                        if (seconds != shownSeconds || signalNow != reportedSignal) {
                             shownSeconds = seconds
-                            controller.progress(id, CapturePhase.Recording, seconds)
+                            reportedSignal = signalNow
+                            controller.progress(id, CapturePhase.Recording, seconds, signalNow)
                         }
                     }
                 }
@@ -159,7 +162,7 @@ class PlaybackCaptureService : Service() {
             stopReason.compareAndSet(null, StopReason.Interrupted)
             issue = CaptureIssue.CaptureFailed
         } finally {
-            controller.progress(id, CapturePhase.Saving, framesWritten / PCM_SAMPLE_RATE)
+            controller.progress(id, CapturePhase.Saving, framesWritten / PCM_SAMPLE_RATE, draft?.hasSignal == true)
             recorder?.let {
                 runCatching { it.stop() }
                 runCatching { it.release() }

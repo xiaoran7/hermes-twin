@@ -6,6 +6,17 @@ All notable changes to **Hermes Twin** are documented in this file.
 
 ### Added
 - Add a Deepgram prerecorded STT adapter for the Hermes gateway's command-provider interface. It reads credentials from a separate key file and preserves silent recording segments as empty transcripts.
+- Persist completed playback transcripts beside each WAV recording (`*.transcript.txt`), auto-load saved transcripts when switching recordings or reopening the app, and add recording deletion with confirmation plus file-size/transcribed indicators.
+- Add live audio-signal detection status while recording (`Audio detected` / `Waiting for audio`) and transcription cancellation with resumable checkpoints that keep partial transcripts visible.
+- Add a loopback HTTP `pytest` suite for `deploy/deepgram-stt.py` and JVM unit tests covering `PlaybackCaptureController`.
+
+### Changed
+- Skip pure-silence 24-second playback chunks locally before calling Hermes/Deepgram while preserving exact original recording timestamps, cutting redundant uploads and STT cost on recordings with long idle margins.
+- Harden `deploy/deepgram-stt.py` with magic-byte audio MIME detection and bounded retry on transient HTTP `429`/`5xx` and network errors while keeping redirects rejected and credentials redacted.
+
+### Fixed
+- Detect actual signal presence when recovering interrupted `.part` playback drafts instead of marking silent drafts non-silent, clean up stale `.transcript.tmp` files during recovery, and guard `quietCut` bounds on short buffers.
+- Fix stale Compose closure capture when exporting WAV files after switching the selected recording in `PlaybackCapturePanel`.
 
 ## [0.1.7] - 2026-11-27
 

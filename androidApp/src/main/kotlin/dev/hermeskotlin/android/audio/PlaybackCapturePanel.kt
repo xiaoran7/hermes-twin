@@ -10,6 +10,7 @@ import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.text.format.DateUtils
+import android.text.format.Formatter
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -20,11 +21,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -70,6 +73,12 @@ internal class PlaybackCapturePanel(
         val newestId = state.recordings.firstOrNull()?.id
         var selectedRecording by rememberSaveable(newestId) { mutableStateOf(newestId) }
         val recording = state.recordings.firstOrNull { it.id == selectedRecording } ?: state.recordings.firstOrNull()
+
+        LaunchedEffect(recording?.id, recording?.hasTranscript, state.phase) {
+            if (recording != null && state.phase == CapturePhase.Idle) {
+                controller.loadSavedTranscript(recording)
+            }
+        }
 
         val consent = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
             val target = pendingPackage
@@ -157,7 +166,18 @@ internal class PlaybackCapturePanel(
                 CapturePhase.Starting -> Detail(stringResource(R.string.playback_capture_starting))
                 CapturePhase.Recording -> {
                     val target = state.packageName.orEmpty()
-                    Detail(stringResource(R.string.playback_capture_recording, context.appLabel(target), DateUtils.formatElapsedTime(state.seconds)))
+                    val signalHint = stringResource(
+                        if (state.hasSignal) R.string.playback_capture_signal_detected
+                        else R.string.playback_capture_signal_waiting,
+                    )
+                    Detail(
+                        stringResource(
+                            R.string.playback_capture_recording,
+                            context.appLabel(target),
+                            DateUtils.formatElapsedTime(state.seconds),
+                            signalHint,
+                        ),
+                    )
                     Button(
                         text = stringResource(R.string.playback_capture_open_app),
                         onClick = {
@@ -182,10 +202,10 @@ internal class PlaybackCapturePanel(
             if (recording != null && state.phase == CapturePhase.Idle) {
                 if (state.recordings.size > 1) {
                     Button(
-                        text = stringResource(R.string.playback_capture_library),
+                        text = stringResource(R.string.playback_capture_library, state.recordings.size),
                         onClick = {
                             AlertDialog.Builder(context)
-                                .setTitle(R.string.playback_capture_library)
+                                .setTitle(R.string.playback_capture_library_title)
                                 .setItems(state.recordings.map { context.recordingLabel(it) }.toTypedArray()) { _, which ->
                                     selectedRecording = state.recordings[which].id
                                 }
@@ -205,16 +225,20 @@ internal class PlaybackCapturePanel(
     private fun RecordingActions(recording: PlaybackRecording, transcript: TranscriptState?, busy: Boolean) {
         val context = LocalContext.current
         val scope = rememberCoroutineScope()
+        val currentRecording by rememberUpdatedState(recording)
         val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("audio/wav")) { uri ->
-            if (uri != null) scope.launch {
-                val saved = withContext(Dispatchers.IO) {
-                    runCatching {
-                        checkNotNull(context.contentResolver.openOutputStream(uri, "wt")).use { output ->
-                            recording.file.inputStream().use { it.copyTo(output) }
-                        }
-                    }.isSuccess
+            if (uri != null) {
+                val targetFile = currentRecording.file
+                scope.launch {
+                    val saved = withContext(Dispatchers.IO) {
+                        runCatching {
+                            checkNotNull(context.contentResolver.openOutputStream(uri, "wt")).use { output ->
+                                targetFile.inputStream().use { it.copyTo(output) }
+                            }
+                        }.isSuccess
+                    }
+                    if (!saved) controller.notice(CaptureIssue.ExportFailed)
                 }
-                if (!saved) controller.notice(CaptureIssue.ExportFailed)
             }
         }
         var player by remember(recording.id) { mutableStateOf<MediaPlayer?>(null) }
@@ -260,30 +284,85 @@ internal class PlaybackCapturePanel(
             variant = ButtonVariant.Secondary,
             modifier = Modifier.fillMaxWidth(),
         )
-        Button(
-            text = stringResource(R.string.playback_capture_transcribe),
-            enabled = !busy && !recording.silent,
-            onClick = { controller.transcribe(recording) },
-            modifier = Modifier.fillMaxWidth(),
-        )
-        if (transcript?.busy == true) {
-            Detail(stringResource(
-                R.string.playback_capture_transcribing,
-                DateUtils.formatElapsedTime(transcript.processedSeconds),
-                DateUtils.formatElapsedTime(recording.durationSeconds),
-            ))
-        }
-        transcript?.issue?.let { Detail(stringResource(it.label())) }
-        transcript?.text?.let { text ->
-            val draft = stringResource(R.string.playback_capture_chat_draft, context.appLabel(recording.packageName), text)
+
+        val isCurrentBusy = transcript?.busy == true
+        val hasCompletedTranscript = transcript?.text != null && !transcript.partial
+        if (isCurrentBusy) {
+            Detail(
+                stringResource(
+                    R.string.playback_capture_transcribing,
+                    DateUtils.formatElapsedTime(transcript.processedSeconds),
+                    DateUtils.formatElapsedTime(recording.durationSeconds),
+                ),
+            )
             Button(
-                text = stringResource(R.string.playback_capture_chat),
-                onClick = { chats.newChat(ComposeDraft(text = draft)) },
+                text = stringResource(R.string.playback_capture_cancel_transcribe),
+                onClick = controller::cancelTranscription,
                 variant = ButtonVariant.Secondary,
                 modifier = Modifier.fillMaxWidth(),
             )
+        } else if (hasCompletedTranscript) {
+            val draft = stringResource(R.string.playback_capture_chat_draft, context.appLabel(recording.packageName), transcript.text)
+            Button(
+                text = stringResource(R.string.playback_capture_chat),
+                onClick = { chats.newChat(ComposeDraft(text = draft)) },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Button(
+                text = stringResource(R.string.playback_capture_retranscribe),
+                enabled = !busy && !recording.silent,
+                onClick = { controller.transcribe(recording, forceRestart = true) },
+                variant = ButtonVariant.Ghost,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        } else {
+            val actionLabel = if (transcript?.resumable == true) {
+                R.string.playback_capture_resume_transcribe
+            } else {
+                R.string.playback_capture_transcribe
+            }
+            Button(
+                text = stringResource(actionLabel),
+                enabled = !busy && !recording.silent,
+                onClick = { controller.transcribe(recording) },
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+
+        transcript?.issue?.let { Detail(stringResource(it.label())) }
+        transcript?.text?.let { text ->
+            if (transcript.partial) {
+                Detail(stringResource(R.string.playback_capture_partial_transcript))
+                if (!isCurrentBusy) {
+                    val draft = stringResource(R.string.playback_capture_chat_draft, context.appLabel(recording.packageName), text)
+                    Button(
+                        text = stringResource(R.string.playback_capture_chat),
+                        onClick = { chats.newChat(ComposeDraft(text = draft)) },
+                        variant = ButtonVariant.Secondary,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
             Text(text, style = Theme[typography][bodySmall])
         }
+
+        Button(
+            text = stringResource(R.string.playback_capture_delete),
+            enabled = !busy,
+            onClick = {
+                AlertDialog.Builder(context)
+                    .setTitle(R.string.playback_capture_delete_title)
+                    .setMessage(context.recordingLabel(recording))
+                    .setPositiveButton(R.string.playback_capture_delete_confirm) { _, _ ->
+                        stopPlayer()
+                        controller.deleteRecording(recording)
+                    }
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .show()
+            },
+            variant = ButtonVariant.Ghost,
+            modifier = Modifier.fillMaxWidth(),
+        )
     }
 }
 
@@ -295,22 +374,28 @@ private fun Context.appLabel(packageName: String): String = runCatching {
     packageManager.getApplicationLabel(packageManager.getApplicationInfo(packageName, 0)).toString()
 }.getOrDefault(packageName)
 
-private fun Context.recordingLabel(recording: PlaybackRecording): String = getString(
-    R.string.playback_capture_recording_summary,
-    appLabel(recording.packageName),
-    DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(recording.createdAt)),
-    DateUtils.formatElapsedTime(recording.durationSeconds),
-)
+private fun Context.recordingLabel(recording: PlaybackRecording): String {
+    val base = getString(
+        R.string.playback_capture_recording_summary,
+        appLabel(recording.packageName),
+        DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(recording.createdAt)),
+        DateUtils.formatElapsedTime(recording.durationSeconds),
+        Formatter.formatShortFileSize(this, recording.sizeBytes),
+    )
+    return if (recording.hasTranscript) getString(R.string.playback_capture_recording_transcribed, base) else base
+}
 
 private fun CaptureIssue.label(): Int = when (this) {
     CaptureIssue.PermissionDenied -> R.string.playback_capture_permission_denied
     CaptureIssue.CaptureFailed -> R.string.playback_capture_failed
     CaptureIssue.SaveFailed -> R.string.playback_capture_save_failed
     CaptureIssue.ExportFailed -> R.string.playback_capture_export_failed
+    CaptureIssue.DeleteFailed -> R.string.playback_capture_delete_failed
 }
 
 private fun TranscriptIssue.label(): Int = when (this) {
     TranscriptIssue.NoGateway -> R.string.playback_capture_no_gateway
     TranscriptIssue.GatewayFailed -> R.string.playback_capture_transcribe_failed
     TranscriptIssue.NoSpeech -> R.string.playback_capture_no_speech
+    TranscriptIssue.Cancelled -> R.string.playback_capture_transcribe_cancelled
 }
