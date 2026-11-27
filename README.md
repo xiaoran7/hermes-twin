@@ -2,7 +2,7 @@
 
 **云端 Hermes Agent + Android 手机分身全栈工程**（Author: Tanner）
 
-Hermes Twin 将云端 [NousResearch/hermes-agent](https://github.com/NousResearch/hermes-agent) 与 Android 手机分身打通为完整的双端闭环：手机端支持免 GMS 端到端加密 `ntfy` 唤醒、基于 Shizuku 虚拟副屏（Agent-VScreen）的后台操控与硬件生物特征安全审批、Solum 级通知监听与智能日程引擎，以及与 AgentHub v2.8.9 的双向工作站联动。
+Hermes Twin 将云端 [NousResearch/hermes-agent](https://github.com/NousResearch/hermes-agent) 与 Android 手机分身打通为完整的双端闭环：手机端支持免 GMS 端到端加密 `ntfy` 唤醒、原生 Shizuku 控屏与硬件生物识别审批、Solum 级通知监听与智能日程引擎，以及与 AgentHub v2.8.9 的双向工作站联动。Agent-VScreen 可作为可选控屏后端。
 
 ---
 
@@ -22,6 +22,8 @@ Hermes Twin 将云端 [NousResearch/hermes-agent](https://github.com/NousResearc
 1. **Shizuku 后台副屏硬件级审批（Fail-Closed）**
    - 默认 `armed = false`，云端 `phone_vscreen_run` 在未解锁时直接拒绝。
    - 开启后台控屏需经 AndroidKeyStore EC P-256（StrongBox 优先、TEE 回退）单次使用 `BiometricPrompt.CryptoObject` 签名确认。
+   - 授权期间，Hermes Twin 的前台服务保持网关连接。切换到其他 App 后，可从系统通知点“停止控屏”撤销授权。
+   - 原生虚拟副屏是实验模式，需要 Android 10 及以上。应用须成功在副屏打开，才能在其上截图和操作；需要主屏时可切换为主屏模式后重新启动应用，或使用移交命令。
    - 紧急急停开关（`disarmAndStop`）原子执行：立即持久化 `armed = false` -> 取消全部在途协程 -> 下发 `/v2/run ["stop"]`。
 2. **Solum 通知监听与隐私铁律**
    - **权限物理分离**：`allowedPackages`（读通知）与 `autoEventPackages`（自动建本地日程）独立控制，开启读通知绝不隐式授予自动建日程；撤销读权限同步撤销自动建日程。

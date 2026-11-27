@@ -6,8 +6,8 @@ plugins {
 }
 
 // A release sets these from its tag (-PappVersion=0.2.0) and repo (-PreleasesRepo=owner/name).
-// A local build is 0.1.4 and never looks for updates.
-val appVersion = (findProperty("appVersion") as String?)?.removePrefix("v") ?: "0.1.4"
+// A local build is 0.1.5 and never looks for updates.
+val appVersion = (findProperty("appVersion") as String?)?.removePrefix("v") ?: "0.1.5"
 val releasesRepo = (findProperty("releasesRepo") as String?).orEmpty()
 
 android {
@@ -97,4 +97,5 @@ dependencies {
     implementation(libs.shizuku.api)
     implementation(libs.shizuku.provider)
     debugImplementation(libs.compose.ui.tooling)
+    testImplementation(libs.junit4)
 }

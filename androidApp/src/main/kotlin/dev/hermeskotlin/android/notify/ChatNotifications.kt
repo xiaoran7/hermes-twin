@@ -231,22 +231,17 @@ class ChatNotifications(
                 ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
             )
 
-    /**
-     * The ongoing notification of [ChatService], which Android requires while it keeps Herald up: one
-     * constant, quiet line in the shade's silent section, no status-bar icon. It says only whether Herald
-     * is connected, never what a turn is doing (that's the app's to show), so there's nothing in it to
-     * go stale. "Turn off" turns off Notifications anywhere, which keeps it up between turns.
-     */
-    fun ongoing(connection: ConnectionState, pushAnywhere: Boolean = false): Notification {
+    /** Quiet foreground-service notification with connection status and a stop action during screen control. */
+    fun ongoing(connection: ConnectionState, pushAnywhere: Boolean = false, screenArmed: Boolean = false): Notification {
         val text = when {
             connection is ConnectionState.Connected -> str(R.string.notification_connected)
             connection is ConnectionState.Connecting || connection is ConnectionState.Reconnecting -> str(R.string.notification_reconnecting)
             // Notifications anywhere holds the ntfy stream instead, so no connection isn't something wrong.
-            pushAnywhere -> str(R.string.notification_push_anywhere)
+            pushAnywhere && !screenArmed -> str(R.string.notification_push_anywhere)
             else -> str(R.string.notification_not_connected)
         }
-        return base(CHANNEL_CONNECTION)
-            .setContentTitle(str(R.string.app_name))
+        val builder = base(CHANNEL_CONNECTION)
+            .setContentTitle(str(if (screenArmed) R.string.notification_screen_control else R.string.app_name))
             .setContentText(text)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
@@ -254,8 +249,12 @@ class ChatNotifications(
             .setPriority(NotificationCompat.PRIORITY_MIN)
             // Shown at once: Android holds a deferred one back, and updates to it with it.
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
-            .addAction(0, str(R.string.notification_turn_off), action(NotificationActionReceiver.ACTION_DISCONNECT, "disconnect"))
-            .build()
+        if (screenArmed) {
+            builder.addAction(0, str(R.string.notification_stop_screen_control), action(NotificationActionReceiver.ACTION_STOP_SCREEN_CONTROL, "stop-screen-control"))
+        } else {
+            builder.addAction(0, str(R.string.notification_turn_off), action(NotificationActionReceiver.ACTION_DISCONNECT, "disconnect"))
+        }
+        return builder.build()
     }
 
     /** The ongoing notification of a voice chat kept up like a call ([VoiceCallService]): back to it, or [end] it. */
@@ -304,8 +303,8 @@ class ChatNotifications(
         return builder.build()
     }
 
-    fun postOngoing(connection: ConnectionState, pushAnywhere: Boolean = false) =
-        post(null, WORKING_ID, ongoing(connection, pushAnywhere))
+    fun postOngoing(connection: ConnectionState, pushAnywhere: Boolean, screenArmed: Boolean) =
+        post(null, WORKING_ID, ongoing(connection, pushAnywhere, screenArmed))
 
     /**
      * A question the agent is blocked on, answerable in place when it fits a notification. Every answer

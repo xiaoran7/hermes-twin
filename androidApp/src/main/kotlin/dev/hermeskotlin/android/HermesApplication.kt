@@ -21,6 +21,7 @@ import dev.hermeskotlin.core.phone.PhoneToolsBridge
 import dev.hermeskotlin.core.push.PushSetup
 import dev.hermeskotlin.core.settings.AppLockTimer
 import dev.hermeskotlin.core.settings.SettingsStore
+import dev.hermeskotlin.core.vscreen.VScreenController
 import dev.hermeskotlin.ui.applyAppLanguage
 import dev.hermeskotlin.ui.di.sharedModules
 import dev.hermeskotlin.ui.handOverStoredLanguage
@@ -57,7 +58,7 @@ class HermesApplication : Application() {
             androidContext(this@HermesApplication)
             modules(sharedModules + notifyModule)
         }.koin
-        slowHeartbeatWhenUnused(koin.get(), koin.get(), koin.get(), koin.get(), koin.get())
+        slowHeartbeatWhenUnused(koin.get(), koin.get(), koin.get(), koin.get(), koin.get(), koin.get())
         koin.get<ChatNotifier>().start()
         koin.get<BotNotifier>().start()
         koin.get<RoomNotifier>().start()
@@ -73,7 +74,7 @@ class HermesApplication : Application() {
 
     /**
      * With no screen of Herald in sight (the call screen counts, and the assistant panel over another app) and no
-     * voice chat, call or watch turn on, nobody waits on the socket: its heartbeat slows down
+     * voice chat, call, watch turn or armed screen control, nobody waits on the socket: its heartbeat slows down
      * ([GatewayConnection.setIdle]), so Notifications anywhere doesn't wake the phone every few seconds all night. Idle
      * from the start, so a process woken after a reboot or by a push keeps its socket quiet.
      */
@@ -82,11 +83,13 @@ class HermesApplication : Application() {
         visibility: AppVisibility,
         voice: VoiceCallKeeper,
         calls: CallSessionHost,
+        screenControl: VScreenController,
         scope: CoroutineScope,
     ) {
         scope.launch(Dispatchers.Main.immediate) {
-            combine(visibility.visible, visibility.assistant, voice.held, calls.busy) { inSight, panel, talking, onCall ->
-                !(inSight || panel || talking || onCall)
+            val armed = screenControl.config.map { it.armed }.distinctUntilChanged()
+            combine(visibility.visible, visibility.assistant, voice.held, calls.busy, armed) { inSight, panel, talking, onCall, screenArmed ->
+                !(inSight || panel || talking || onCall || screenArmed)
             }
                 .distinctUntilChanged()
                 .collectLatest { idle ->

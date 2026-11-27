@@ -33,6 +33,8 @@
 
     <!-- The ongoing notification while Hermes Twin stays connected -->
     <string name="notification_connected">Connected to Hermes</string>
+    <string name="notification_screen_control">Hermes Twin screen control</string>
+    <string name="notification_stop_screen_control">Stop screen control</string>
     <string name="notification_reconnecting">Reconnecting to Hermes…</string>
     <string name="notification_push_anywhere">Bot messages reach you through Notifications anywhere</string>
     <string name="notification_not_connected">Not connected to Hermes</string>

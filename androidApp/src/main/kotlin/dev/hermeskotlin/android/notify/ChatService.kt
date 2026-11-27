@@ -10,10 +10,11 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import dev.hermeskotlin.core.connection.GatewayConnection
 import dev.hermeskotlin.core.settings.SettingsStore
+import dev.hermeskotlin.core.vscreen.VScreenController
 import org.koin.android.ext.android.inject
 
 /**
- * Keeps the process in the foreground while a turn runs (or all the time with Notifications anywhere), so
+ * Keeps the process in the foreground during turns, armed phone control or Notifications anywhere, so
  * Android doesn't cut the gateway socket when the app is in the background. Its notification is one
  * constant, quiet line ([ChatNotifications.ongoing]), kept current by [ChatNotifier].
  *
@@ -24,12 +25,17 @@ class ChatService : Service() {
     private val notifications: ChatNotifications by inject()
     private val connection: GatewayConnection by inject()
     private val settings: SettingsStore by inject()
+    private val screenControl: VScreenController by inject()
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         ServiceCompat.startForeground(
             this,
             ChatNotifications.WORKING_ID,
-            notifications.ongoing(connection.state.value, settings.settings.value?.pushAnywhere == true),
+            notifications.ongoing(
+                connection.state.value,
+                settings.settings.value?.pushAnywhere == true,
+                screenControl.config.value.armed,
+            ),
             ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
         )
         return START_NOT_STICKY

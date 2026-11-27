@@ -56,7 +56,7 @@ val notifyModule = module {
     single { RequestAnswers(get(), get(), get(), get(), get()) }
     single { VoiceCallKeeper(androidContext()) } bind VoiceKeepAlive::class
     single { ReadAloudKeeper(androidContext()) } bind ReadAloudKeepAlive::class
-    single { ChatNotifier(androidContext(), get(), get(), get(), get(), get(), get(), get<CallSessionHost>().busy) }
+    single { ChatNotifier(androidContext(), get(), get(), get(), get(), get(), get(), get(), get<CallSessionHost>().busy) }
     single { BotNotifier(androidContext(), get(), get(), get(), get(), get(), get(), get(), get()) }
     single { RoomNotifier(get(), get(), get(), get(), get(), get()) }
     single { PushStore(androidContext()) } bind PushKeys::class

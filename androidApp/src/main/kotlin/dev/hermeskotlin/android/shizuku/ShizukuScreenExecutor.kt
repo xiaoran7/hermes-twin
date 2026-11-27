@@ -45,7 +45,7 @@ class ShizukuScreenExecutor(
     private val generation = AtomicLong(0L)
 
     @Volatile
-    private var activeDisplayId: Int = 0
+    private var activeDisplayId: Int? = null
 
     @Volatile
     private var activePackage: String = ""
@@ -154,7 +154,7 @@ class ShizukuScreenExecutor(
     private fun resetLocalStateAndVirtualDisplay() {
         generation.incrementAndGet()
         lastScreen = null
-        activeDisplayId = 0
+        activeDisplayId = null
         activePackage = ""
         activeComponent = ""
         virtualDisplay.release()
@@ -285,42 +285,26 @@ class ShizukuScreenExecutor(
         val startGen = generation.get()
         lastScreen = null
 
-        val notes = mutableListOf<JsonObject>()
-        var targetDisplayId = 0
-        var usedMode = MODE_MAIN_SCREEN
-        var fallbackReason: String? = null
-
-        if (displayMode == ShizukuDisplayMode.VIRTUAL_DISPLAY) {
+        val (targetDisplayId, usedMode) = if (displayMode == ShizukuDisplayMode.VIRTUAL_DISPLAY) {
+            activeDisplayId = null
             when (val vdOutcome = ops.launchOnVirtualDisplay(resolved.packageName, component)) {
-                is VirtualDisplayLaunchResult.Success -> {
-                    targetDisplayId = vdOutcome.displayId
-                    usedMode = MODE_VIRTUAL_DISPLAY
-                }
-                is VirtualDisplayLaunchResult.Failed -> {
-                    if (generation.get() != startGen) return disarmedRecoverableResult(session)
-                    val mainErr = ops.launchOnMainDisplay(component)
-                    if (mainErr != null) {
-                        return launchFailedResult(resolved.label, mainErr, session)
-                    }
-                    targetDisplayId = 0
-                    usedMode = MODE_MAIN_SCREEN
-                    fallbackReason = vdOutcome.reason
-                    notes.add(buildJsonObject {
-                        put("code", "FALLBACK_MAIN_DISPLAY")
-                        put("text", "Fell back to main screen because virtual display launch failed: ${vdOutcome.reason}")
-                    })
-                }
+                is VirtualDisplayLaunchResult.Success -> vdOutcome.displayId to MODE_VIRTUAL_DISPLAY
+                is VirtualDisplayLaunchResult.Failed -> return launchFailedResult(resolved.label, vdOutcome.reason, session)
             }
         } else {
-            val mainErr = ops.launchOnMainDisplay(component)
+            val handoffPackage = resolved.packageName.takeIf { virtualDisplay.currentDisplayId() != null }
+            val mainErr = ops.launchOnMainDisplay(component, handoffPackage)
             if (mainErr != null) {
                 return launchFailedResult(resolved.label, mainErr, session)
             }
+            virtualDisplay.release()
+            manager.setVirtualDisplayId(null)
+            0 to MODE_MAIN_SCREEN
         }
 
         if (generation.get() != startGen) return disarmedRecoverableResult(session)
 
-        activeDisplayId = targetDisplayId
+        activeDisplayId = targetDisplayId.takeIf { it > 0 }
         activePackage = resolved.packageName
         activeComponent = component
 
@@ -328,11 +312,8 @@ class ShizukuScreenExecutor(
         if (generation.get() != startGen) return disarmedRecoverableResult(session)
 
         val obs = observeAndCache(targetDisplayId, usedMode, fetchScreenshot, startGen)
-        val payload = buildJsonObject {
-            put("screen", obs.screenJson)
-            if (notes.isNotEmpty()) put("notes", JsonArray(notes))
-            if (!fallbackReason.isNullOrBlank()) put("fallback_reason", fallbackReason)
-        }
+        if (generation.get() != startGen) return disarmedRecoverableResult(session)
+        if (!isAvailable(targetDisplayId)) return virtualDisplayUnavailable(session)
         return VScreenRunResult(
             ok = true,
             code = "OK",
@@ -341,7 +322,7 @@ class ShizukuScreenExecutor(
             screenshotMime = obs.screenshotBase64?.let { MIME_JPEG },
             rawOutput = "Launched ${resolved.label} (${resolved.packageName}) on display #$targetDisplayId ($usedMode).",
             session = session,
-            rawPayload = payload,
+            rawPayload = buildJsonObject { put("screen", obs.screenJson) },
         )
     }
 
@@ -352,8 +333,22 @@ class ShizukuScreenExecutor(
     ): VScreenRunResult {
         ensureShizukuReady(session)?.let { return it }
         val startGen = generation.get()
-        val (displayId, modeLabel) = resolveEffectiveDisplay(displayMode)
+        val (displayId, modeLabel) = resolveEffectiveDisplay(displayMode) ?: return virtualDisplayUnavailable(session)
         val obs = observeAndCache(displayId, modeLabel, fetchScreenshot, startGen)
+        if (generation.get() != startGen) return disarmedRecoverableResult(session)
+        if (!isAvailable(displayId)) return virtualDisplayUnavailable(session)
+        if (displayId > 0 && fetchScreenshot && obs.screenshotBase64 == null) {
+            return VScreenRunResult(
+                ok = false,
+                recoverable = true,
+                exitCode = 1,
+                code = "VIRTUAL_DISPLAY_FRAME_UNAVAILABLE",
+                next = "look",
+                screen = obs.screenJson,
+                rawOutput = "The virtual display has not provided a frame yet. Observe it again.",
+                session = session,
+            )
+        }
         return VScreenRunResult(
             ok = true,
             code = "OK",
@@ -376,10 +371,12 @@ class ShizukuScreenExecutor(
         val startGen = generation.get()
         val fast = args.any { it == "--fast" }
         val parsedDsl = ShizukuActDsl.parse(extractPositionalArg(args).orEmpty())
-        val (displayId, modeLabel) = resolveEffectiveDisplay(displayMode)
+        val (displayId, modeLabel) = resolveEffectiveDisplay(displayMode) ?: return virtualDisplayUnavailable(session)
 
         if (parsedDsl is ShizukuActDsl.ParseResult.Error) {
             val obs = observeAndCache(displayId, modeLabel, fetchScreenshot, startGen)
+            if (generation.get() != startGen) return disarmedRecoverableResult(session)
+            if (!isAvailable(displayId)) return virtualDisplayUnavailable(session)
             return VScreenRunResult(
                 ok = false,
                 recoverable = true,
@@ -420,6 +417,7 @@ class ShizukuScreenExecutor(
             }
             if (failure != null) {
                 val obs = observeAndCache(displayId, modeLabel, fetchScreenshot, startGen)
+                if (generation.get() != startGen) return disarmedRecoverableResult(session)
                 val payload = buildJsonObject {
                     put("screen", obs.screenJson)
                     put("steps", JsonArray(stepLogs))
@@ -445,6 +443,8 @@ class ShizukuScreenExecutor(
             return disarmedRecoverableResult(session)
         }
         val obs = observeAndCache(displayId, modeLabel, fetchScreenshot, startGen)
+        if (generation.get() != startGen) return disarmedRecoverableResult(session)
+        if (!isAvailable(displayId)) return virtualDisplayUnavailable(session)
         val payload = buildJsonObject {
             put("screen", obs.screenJson)
             put("steps", JsonArray(stepLogs))
@@ -492,9 +492,12 @@ class ShizukuScreenExecutor(
         fetchScreenshot: Boolean,
     ): VScreenRunResult {
         val startGen = generation.get()
+        val requestedApp = args.getOrNull(2)?.trim()?.takeIf(String::isNotEmpty)
         val existingVd = virtualDisplay.currentDisplayId()
-        if (existingVd != null && existingVd > 0 && activeDisplayId == existingVd) {
+        if (requestedApp == null && existingVd != null && existingVd > 0 && activeDisplayId == existingVd) {
             val obs = observeAndCache(existingVd, MODE_VIRTUAL_DISPLAY, fetchScreenshot, startGen)
+            if (generation.get() != startGen) return disarmedRecoverableResult(session)
+            if (!isAvailable(existingVd)) return virtualDisplayUnavailable(session)
             return VScreenRunResult(
                 ok = true,
                 code = "OK",
@@ -510,11 +513,11 @@ class ShizukuScreenExecutor(
             )
         }
 
-        val targetQuery = args.getOrNull(2)?.trim()?.takeIf { it.isNotEmpty() }
-            ?: activePackage.takeIf { it.isNotBlank() }
+        val targetQuery = requestedApp ?: activePackage.takeIf { it.isNotBlank() }
         val resolved = targetQuery?.let { withContext(Dispatchers.IO) { device.resolveApp(it) } }
-        val targetPkg = resolved?.packageName ?: activePackage
-        val targetComp = resolved?.let { "${it.packageName}/${it.activityName}" } ?: activeComponent
+        val targetPkg = resolved?.packageName ?: activePackage.takeIf { requestedApp == null }.orEmpty()
+        val targetComp = resolved?.let { "${it.packageName}/${it.activityName}" }
+            ?: activeComponent.takeIf { requestedApp == null }.orEmpty()
         if (targetPkg.isBlank() || targetComp.isBlank() || !COMPONENT_REGEX.matches(targetComp)) {
             return VScreenRunResult(
                 ok = false,
@@ -522,7 +525,7 @@ class ShizukuScreenExecutor(
                 exitCode = 1,
                 code = "HANDOFF_UNSUPPORTED",
                 next = "look",
-                rawOutput = "No active launchable app to move into virtual display; staying on main screen.",
+                rawOutput = "No launchable app was found for the virtual display handoff.",
                 session = session,
                 rawPayload = buildJsonObject { put("handoff", "in") },
             )
@@ -537,13 +540,15 @@ class ShizukuScreenExecutor(
                 delay(ACT_SETTLE_MS)
                 if (generation.get() != startGen) return disarmedRecoverableResult(session)
                 val obs = observeAndCache(vdOutcome.displayId, MODE_VIRTUAL_DISPLAY, fetchScreenshot, startGen)
+                if (generation.get() != startGen) return disarmedRecoverableResult(session)
+                if (!isAvailable(vdOutcome.displayId)) return virtualDisplayUnavailable(session)
                 VScreenRunResult(
                     ok = true,
                     code = "OK",
                     screen = obs.screenJson,
                     screenshotBase64 = obs.screenshotBase64,
                     screenshotMime = obs.screenshotBase64?.let { MIME_JPEG },
-                    rawOutput = "Moved $targetPkg onto virtual display #${vdOutcome.displayId}.",
+                    rawOutput = "Opened $targetPkg on virtual display #${vdOutcome.displayId}.",
                     session = session,
                     rawPayload = buildJsonObject {
                         put("screen", obs.screenJson)
@@ -556,8 +561,8 @@ class ShizukuScreenExecutor(
                 recoverable = true,
                 exitCode = 1,
                 code = "HANDOFF_UNSUPPORTED",
-                next = "look",
-                rawOutput = "Virtual display could not host $targetPkg (${vdOutcome.reason}); continuing on main screen.",
+                next = "launch",
+                rawOutput = "Virtual display could not host $targetPkg (${vdOutcome.reason}).",
                 session = session,
                 rawPayload = buildJsonObject {
                     put("handoff", "in")
@@ -571,18 +576,33 @@ class ShizukuScreenExecutor(
         session: String,
         fetchScreenshot: Boolean,
     ): VScreenRunResult {
-        val pkgToShow = activeComponent.ifBlank { activePackage }
-        if (pkgToShow.isNotBlank()) {
-            val argv = if (pkgToShow.contains('/')) {
-                listOf("am", "start", "-W", "-n", pkgToShow)
-            } else {
-                listOf("monkey", "-p", pkgToShow, "-c", "android.intent.category.LAUNCHER", "1")
-            }
-            manager.exec(argv, timeoutMs = ShizukuDisplayOps.AM_START_TIMEOUT_MS, idempotent = false)
+        val startGen = generation.get()
+        val component = activeComponent
+        val packageName = activePackage
+        val error = if (component.isBlank() || packageName.isBlank()) {
+            "No active app to open on the main screen."
+        } else {
+            ops.launchOnMainDisplay(component, packageName)
         }
-        resetLocalStateAndVirtualDisplay()
+        if (generation.get() != startGen) return disarmedRecoverableResult(session)
+        if (error != null) {
+            return VScreenRunResult(
+                ok = false,
+                recoverable = true,
+                exitCode = 1,
+                code = "HANDOFF_UNSUPPORTED",
+                next = "look",
+                rawOutput = error,
+                session = session,
+            )
+        }
+        virtualDisplay.release()
+        manager.setVirtualDisplayId(null)
+        activeDisplayId = 0
         delay(ACT_SETTLE_MS)
-        val obs = observeAndCache(0, MODE_MAIN_SCREEN, fetchScreenshot, expectedGen = null)
+        if (generation.get() != startGen) return disarmedRecoverableResult(session)
+        val obs = observeAndCache(0, MODE_MAIN_SCREEN, fetchScreenshot, startGen)
+        if (generation.get() != startGen) return disarmedRecoverableResult(session)
         return VScreenRunResult(
             ok = true,
             code = "OK",
@@ -613,23 +633,34 @@ class ShizukuScreenExecutor(
         displayId: Int,
         modeLabel: String,
         fetchScreenshot: Boolean,
-        expectedGen: Long?,
+        expectedGen: Long,
     ): ShizukuObservation {
         val obs = ops.captureObservation(displayId, modeLabel, activePackage, activeComponent, fetchScreenshot)
-        if (expectedGen == null || generation.get() == expectedGen) {
+        if (generation.get() == expectedGen) {
             lastScreen = obs.parsed
         }
         return obs
     }
 
-    private fun resolveEffectiveDisplay(displayMode: ShizukuDisplayMode): Pair<Int, String> {
-        val vdId = virtualDisplay.currentDisplayId()
-        return if (displayMode == ShizukuDisplayMode.VIRTUAL_DISPLAY && vdId != null && activeDisplayId == vdId) {
-            vdId to MODE_VIRTUAL_DISPLAY
-        } else {
-            0 to MODE_MAIN_SCREEN
-        }
+    private fun resolveEffectiveDisplay(displayMode: ShizukuDisplayMode): Pair<Int, String>? {
+        val target = activeDisplayId
+        if (target != null && target > 0) return if (isAvailable(target)) target to MODE_VIRTUAL_DISPLAY else null
+        if (displayMode == ShizukuDisplayMode.MAIN_SCREEN || target == 0) return 0 to MODE_MAIN_SCREEN
+        return null
     }
+
+    private fun isAvailable(displayId: Int): Boolean = displayId == 0 || virtualDisplay.currentDisplayId() == displayId
+
+    private fun virtualDisplayUnavailable(session: String): VScreenRunResult =
+        VScreenRunResult(
+            ok = false,
+            recoverable = true,
+            exitCode = 1,
+            code = "VIRTUAL_DISPLAY_UNAVAILABLE",
+            next = "launch",
+            rawOutput = "The virtual display is unavailable. Launch an app to open it.",
+            session = session,
+        )
 
     private suspend fun ensureShizukuReady(session: String): VScreenRunResult? {
         val st = manager.refreshState()

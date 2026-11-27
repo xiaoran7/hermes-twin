@@ -77,7 +77,7 @@ internal class ShizukuDeviceHelper(
      * on an Application context (avoids Android 11+ StrictMode `IncorrectContextUseViolation`).
      */
     fun displayDimensions(displayId: Int, virtualDisplay: ShizukuVirtualDisplay): Pair<Int, Int> {
-        if (displayId > 0 && displayId == virtualDisplay.currentDisplayId()) {
+        if (displayId > 0) {
             return virtualDisplay.width to virtualDisplay.height
         }
         val displayManager = context.getSystemService(DisplayManager::class.java)
@@ -164,15 +164,7 @@ internal class ShizukuDeviceHelper(
             } else {
                 decoded
             }
-            for (q in intArrayOf(DEFAULT_JPEG_QUALITY, 60, 45)) {
-                val out = ByteArrayOutputStream(96 * 1024)
-                target.compress(Bitmap.CompressFormat.JPEG, q, out)
-                val bytes = out.toByteArray()
-                if (bytes.isNotEmpty() && bytes.size <= MAX_SHOT_JPEG_BYTES) {
-                    return bytes
-                }
-            }
-            null
+            compressBoundedJpeg(target)
         } finally {
             scaled?.takeIf { it !== decoded }?.let { runCatching { it.recycle() } }
             runCatching { decoded.recycle() }
@@ -190,6 +182,17 @@ internal class ShizukuDeviceHelper(
         const val MAX_SHOT_EDGE_PX = 1080
         private const val MAX_SHOT_JPEG_BYTES = 580 * 1024
         private const val MAX_SHOT_BASE64_CHARS = 800 * 1024
+
+        /** Preserves pixel dimensions, reducing JPEG quality until the image fits the response budget. */
+        internal fun compressBoundedJpeg(bitmap: Bitmap): ByteArray? {
+            for (quality in intArrayOf(DEFAULT_JPEG_QUALITY, 60, 45, 30)) {
+                val out = ByteArrayOutputStream(96 * 1024)
+                if (bitmap.compress(Bitmap.CompressFormat.JPEG, quality, out) && out.size() in 1..MAX_SHOT_JPEG_BYTES) {
+                    return out.toByteArray()
+                }
+            }
+            return null
+        }
 
         private val COMMON_APP_ALIASES: Map<String, String> = mapOf(
             "微信" to "com.tencent.mm",

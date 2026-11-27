@@ -170,4 +170,6 @@
     <string name="phone_place_not_accepted">es wurde nicht angenommen</string>
     <string name="phone_place_no_reach">Hermes Twin hat das Gateway nicht erreicht</string>
     <string name="phone_place_refused">das Gateway hat es abgelehnt</string>
+    <string name="notification_screen_control">Hermes Twin: Bildschirmsteuerung</string>
+    <string name="notification_stop_screen_control">Bildschirmsteuerung stoppen</string>
 </resources>

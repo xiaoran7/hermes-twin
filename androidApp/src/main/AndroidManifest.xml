@@ -362,7 +362,7 @@
             android:foregroundServiceType="specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Keeps a WebSocket to the user's self-hosted agent gateway open so running turns, approvals and replies reach the device." />
+            android:value="Keeps the user's self-hosted agent gateway connection available during turns, notifications and explicitly approved background phone control." />
         </service>
 
         <receiver

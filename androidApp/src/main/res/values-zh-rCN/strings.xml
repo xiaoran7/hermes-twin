@@ -29,6 +29,8 @@
     <string name="channel_phone_tools_description">智能体想要更改这部手机上的设置时</string>
 
     <string name="notification_connected">已连接到 Hermes</string>
+    <string name="notification_screen_control">Hermes Twin 后台控屏</string>
+    <string name="notification_stop_screen_control">停止控屏</string>
     <string name="notification_reconnecting">正在重新连接 Hermes…</string>
     <string name="notification_push_anywhere">机器人消息会通过“随处通知”送达</string>
     <string name="notification_not_connected">未连接到 Hermes</string>

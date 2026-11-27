@@ -170,4 +170,6 @@
     <string name="phone_place_not_accepted">nem fogadták el</string>
     <string name="phone_place_no_reach">A Hermes Twin nem érte el a Gateway-t</string>
     <string name="phone_place_refused">a Gateway elutasította</string>
+    <string name="notification_screen_control">Hermes Twin képernyővezérlés</string>
+    <string name="notification_stop_screen_control">Képernyővezérlés leállítása</string>
 </resources>

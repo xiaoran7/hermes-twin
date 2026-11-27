@@ -42,9 +42,14 @@ internal class ShizukuDisplayOps(
     private val device: ShizukuDeviceHelper,
 ) {
     /** Launches [component] on the main display (Display 0); returns an error message or null on success. */
-    suspend fun launchOnMainDisplay(component: String): String? {
+    suspend fun launchOnMainDisplay(component: String, handoffPackage: String? = null): String? {
+        val argv = if (handoffPackage == null) {
+            listOf("am", "start", "-W", "-n", component)
+        } else {
+            listOf("am", "start", "-W", "--activity-multiple-task", "--display", "0", "-n", component)
+        }
         val exec = manager.exec(
-            argv = listOf("am", "start", "-W", "-n", component),
+            argv = argv,
             timeoutMs = AM_START_TIMEOUT_MS,
             idempotent = false,
         )
@@ -54,68 +59,53 @@ internal class ShizukuDisplayOps(
         if (exec.timedOut) {
             return "Timed out launching activity on main display."
         }
-        return isAmStartError(
-            stdout = exec.stdout,
-            stderr = exec.stderr,
-            exitCode = exec.exitCode,
-            rejectActivityNotStartedWarning = false,
-        )
+        return isAmStartError(exec.stdout, exec.stderr, exec.exitCode)
+            ?: handoffPackage?.let { verifyDisplayPlacement(0, it) }
     }
 
     /**
      * Launches [component] onto the managed [VirtualDisplay] with `-W --activity-multiple-task --display <id>`
-     * and verifies placement via `dumpsys window displays` (plus frame check). Tears down the VirtualDisplay
-     * cleanly whenever launch or placement fails so callers can fall back honestly to Display 0.
+     * and checks focused app/window identity on that display. Releases resources on failure or cancellation.
      */
     suspend fun launchOnVirtualDisplay(
         packageName: String,
         component: String,
     ): VirtualDisplayLaunchResult {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            return VirtualDisplayLaunchResult.Failed("virtual_display_requires_android_10")
+        }
         val vdId = virtualDisplay.ensureDisplay()
         if (vdId == null || vdId <= 0) {
             manager.setVirtualDisplayId(null)
             return VirtualDisplayLaunchResult.Failed("virtual_display_creation_failed")
         }
         manager.setVirtualDisplayId(vdId)
+        virtualDisplay.discardFrame(vdId)
 
-        val exec = manager.exec(
-            argv = listOf(
-                "am",
-                "start",
-                "-W",
-                "--activity-multiple-task",
-                "--display",
-                vdId.toString(),
-                "-n",
-                component,
-            ),
-            timeoutMs = AM_START_TIMEOUT_MS,
-            idempotent = false,
-        )
-        val launchError = when {
-            exec.binderError != null -> exec.stderr.ifBlank { exec.binderError }
-            exec.timedOut -> "am_start_timeout"
-            else -> isAmStartError(
-                stdout = exec.stdout,
-                stderr = exec.stderr,
-                exitCode = exec.exitCode,
-                rejectActivityNotStartedWarning = true,
+        var placed = false
+        try {
+            val exec = manager.exec(
+                argv = listOf(
+                    "am", "start", "-W", "--activity-multiple-task",
+                    "--display", vdId.toString(), "-n", component,
+                ),
+                timeoutMs = AM_START_TIMEOUT_MS,
+                idempotent = false,
             )
+            val error = when {
+                exec.binderError != null -> exec.stderr.ifBlank { exec.binderError }
+                exec.timedOut -> "am_start_timeout"
+                else -> isAmStartError(exec.stdout, exec.stderr, exec.exitCode)
+            } ?: verifyDisplayPlacement(vdId, packageName)
+            if (error != null) {
+                safeLogInfo("VirtualDisplay launch failed on #$vdId: $error")
+                return VirtualDisplayLaunchResult.Failed(error)
+            }
+            placed = true
+            return VirtualDisplayLaunchResult.Success(vdId)
+        } finally {
+            if (!placed) teardownVirtualDisplay()
         }
-        if (launchError != null) {
-            safeLogInfo("VirtualDisplay launch rejected ($launchError); tearing down display #$vdId")
-            teardownVirtualDisplay()
-            return VirtualDisplayLaunchResult.Failed(launchError)
-        }
-
-        delay(VD_PLACEMENT_VERIFY_MS)
-        val placementError = verifyVirtualDisplayPlacement(vdId, packageName)
-        if (placementError != null) {
-            safeLogInfo("VirtualDisplay placement check failed ($placementError); tearing down display #$vdId")
-            teardownVirtualDisplay()
-            return VirtualDisplayLaunchResult.Failed(placementError)
-        }
-        return VirtualDisplayLaunchResult.Success(vdId)
     }
 
     /**
@@ -125,6 +115,13 @@ internal class ShizukuDisplayOps(
      */
     suspend fun runInputCommand(displayId: Int, vararg subArgs: String): ShizukuExecOutput {
         if (displayId > 0) {
+            if (virtualDisplay.currentDisplayId() != displayId) {
+                return ShizukuExecOutput(
+                    exitCode = -1,
+                    stderr = "Virtual display #$displayId is no longer available. Launch the app again.",
+                    binderError = CODE_VD_INPUT_FAILED,
+                )
+            }
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
                 return ShizukuExecOutput(
                     exitCode = -1,
@@ -271,10 +268,7 @@ internal class ShizukuDisplayOps(
      */
     suspend fun captureScreenshotBase64(displayId: Int): String? = withContext(Dispatchers.IO) {
         val rawBytes = if (displayId > 0) {
-            virtualDisplay.captureJpeg(
-                quality = ShizukuDeviceHelper.DEFAULT_JPEG_QUALITY,
-                maxEdge = ShizukuDeviceHelper.MAX_SHOT_EDGE_PX,
-            ) ?: return@withContext null
+            virtualDisplay.captureJpeg(displayId) ?: return@withContext null
         } else {
             manager.screencap(0)
         }
@@ -289,64 +283,35 @@ internal class ShizukuDisplayOps(
         activeComponent: String,
         fetchScreenshot: Boolean,
     ): ShizukuObservation {
-        val parsed = observeTree(displayId, modeLabel, activePackage, activeComponent)
-        val shotB64 = if (fetchScreenshot) captureScreenshotBase64(displayId) else null
+        var parsed = observeTree(displayId, modeLabel, activePackage, activeComponent)
+        var shotB64 = if (fetchScreenshot) captureScreenshotBase64(displayId) else null
+        if (displayId > 0 && fetchScreenshot && shotB64 == null) {
+            repeat(VD_FRAME_RETRIES) {
+                if (shotB64 == null && virtualDisplay.currentDisplayId() == displayId) {
+                    delay(VD_FRAME_RETRY_MS)
+                    shotB64 = captureScreenshotBase64(displayId)
+                }
+            }
+            if (shotB64 == null) parsed = parsed.copy(uiTreeNote = "virtual_display_frame_unavailable")
+        }
         return ShizukuObservation(parsed = parsed, screenJson = parsed.toJson(), screenshotBase64 = shotB64)
     }
 
-    private suspend fun verifyVirtualDisplayPlacement(vdId: Int, packageName: String): String? {
-        val dumpsys = manager.exec(
-            argv = listOf("dumpsys", "window", "displays"),
-            timeoutMs = DUMPSYS_TIMEOUT_MS,
-            idempotent = true,
-        )
-        if (dumpsys.ok && dumpsys.stdout.isNotBlank()) {
-            val vdSection = extractDisplaySection(dumpsys.stdout, vdId)
-            val mainSection = extractDisplaySection(dumpsys.stdout, 0)
-            if (vdSection.contains(packageName)) {
-                return null
-            }
-            val focusedOnMain = mainSection.lineSequence().any { line ->
-                (line.contains("mCurrentFocus") || line.contains("mFocusedApp")) &&
-                    line.contains(packageName)
-            }
-            if (focusedOnMain) {
-                return "app_bounced_to_main_display"
-            }
-            if (vdSection.isNotBlank()) {
-                return "virtual_display_placement_unverified"
+    private suspend fun verifyDisplayPlacement(displayId: Int, packageName: String): String? {
+        var placementError = if (displayId == 0) "main_display_placement_unverified" else "virtual_display_placement_unverified"
+        repeat(VD_PLACEMENT_ATTEMPTS) {
+            delay(VD_PLACEMENT_VERIFY_MS)
+            if (displayId > 0 && virtualDisplay.currentDisplayId() != displayId) return "virtual_display_removed"
+            val dumpsys = manager.exec(
+                argv = listOf("dumpsys", "window", "displays"),
+                timeoutMs = DUMPSYS_TIMEOUT_MS,
+                idempotent = true,
+            )
+            if (dumpsys.ok) {
+                placementError = displayPlacementError(dumpsys.stdout, displayId, packageName) ?: return null
             }
         }
-        // Fallback check when OEM dumpsys format omits standard headers: verify the VD rendered a frame.
-        val hasFrame = withContext(Dispatchers.IO) {
-            virtualDisplay.captureJpeg(
-                quality = ShizukuDeviceHelper.DEFAULT_JPEG_QUALITY,
-                maxEdge = ShizukuDeviceHelper.MAX_SHOT_EDGE_PX,
-            ) != null
-        }
-        return if (hasFrame) null else "virtual_display_no_frame"
-    }
-
-    private fun extractDisplaySection(dumpsysOutput: String, targetDisplayId: Int): String {
-        val lines = dumpsysOutput.lines()
-        val startPattern = Regex("""\b(?:mDisplayId=$targetDisplayId|Display\s*#$targetDisplayId)\b""")
-        val anyDisplayPattern = Regex("""^\s*Display(?:\s*#\d+|\s*:\s*mDisplayId=\d+)""")
-        val out = StringBuilder()
-        var collecting = false
-        for (line in lines) {
-            if (!collecting) {
-                if (startPattern.containsMatchIn(line)) {
-                    collecting = true
-                    out.append(line).append('\n')
-                }
-            } else {
-                if (anyDisplayPattern.containsMatchIn(line) && !startPattern.containsMatchIn(line)) {
-                    break
-                }
-                out.append(line).append('\n')
-            }
-        }
-        return out.toString()
+        return placementError
     }
 
     private fun teardownVirtualDisplay() {
@@ -365,22 +330,49 @@ internal class ShizukuDisplayOps(
         const val CODE_INPUT_FAILED = "INPUT_FAILED"
         const val AM_START_TIMEOUT_MS = 12_000L
         private const val INPUT_TIMEOUT_MS = 10_000L
-        private const val DUMPSYS_TIMEOUT_MS = 6_000L
-        private const val VD_PLACEMENT_VERIFY_MS = 400L
+        private const val DUMPSYS_TIMEOUT_MS = 3_000L
+        private const val VD_PLACEMENT_ATTEMPTS = 3
+        private const val VD_PLACEMENT_VERIFY_MS = 300L
+        private const val VD_FRAME_RETRIES = 4
+        private const val VD_FRAME_RETRY_MS = 100L
         private const val CLIPBOARD_SETTLE_MS = 120L
         private const val CLIPBOARD_RESTORE_DELAY_MS = 250L
         private const val KEYCODE_PASTE = 279
+        private val DISPLAY_HEADER = Regex("""^\s*Display(?:\s*#|\s*:\s*mDisplayId=)(\d+)\b""")
+        private val FOCUSED_COMPONENT = Regex("""^\s*m(?:CurrentFocus|FocusedApp)=.*?\s([A-Za-z0-9_.]+)/""")
+
+        /** A cached app name, an unfocused task or a blank frame cannot prove placement. */
+        internal fun displayPlacementError(output: String, targetId: Int, packageName: String): String? {
+            var displayId: Int? = null
+            var focusedOnMain = false
+            for (line in output.lineSequence()) {
+                val header = DISPLAY_HEADER.find(line)
+                if (header != null) {
+                    displayId = header.groupValues[1].toIntOrNull()
+                    continue
+                }
+                val focusedPackage = FOCUSED_COMPONENT.find(line)?.groupValues?.get(1)
+                if (focusedPackage == packageName) {
+                    if (displayId == targetId) return null
+                    if (displayId == 0) focusedOnMain = true
+                }
+            }
+            return when {
+                targetId == 0 -> "main_display_placement_unverified"
+                focusedOnMain -> "app_bounced_to_main_display"
+                else -> "virtual_display_placement_unverified"
+            }
+        }
 
         /**
          * Shared parser for `am start` stdout/stderr/exitCode.
          * Detects non-zero exit codes as well as AOSP `Error:`, `Exception`, `Permission Denial`,
-         * `unable to resolve`, `does not exist`, and (optionally on VirtualDisplay) `Warning: Activity not started`.
+         * `unable to resolve` and `does not exist`. Display placement is verified separately for handoffs and virtual launches.
          */
         fun isAmStartError(
             stdout: String,
             stderr: String,
             exitCode: Int,
-            rejectActivityNotStartedWarning: Boolean = false,
         ): String? {
             if (exitCode != 0) {
                 return stderr.ifBlank { stdout }.trim().take(240)
@@ -390,12 +382,7 @@ internal class ShizukuDisplayOps(
                 if (stderr.isNotBlank()) append(stderr).append('\n')
                 if (stdout.isNotBlank()) append(stdout)
             }
-            val patterns = if (rejectActivityNotStartedWarning) {
-                AM_ERROR_PATTERNS + AM_NOT_STARTED_WARNING
-            } else {
-                AM_ERROR_PATTERNS
-            }
-            for (pattern in patterns) {
+            for (pattern in AM_ERROR_PATTERNS) {
                 if (combined.contains(pattern, ignoreCase = true)) {
                     return combined.lineSequence()
                         .firstOrNull { it.contains(pattern, ignoreCase = true) }
@@ -407,7 +394,6 @@ internal class ShizukuDisplayOps(
             return null
         }
 
-        private const val AM_NOT_STARTED_WARNING = "Warning: Activity not started"
         private val AM_ERROR_PATTERNS = listOf(
             "Error:",
             "Error type",

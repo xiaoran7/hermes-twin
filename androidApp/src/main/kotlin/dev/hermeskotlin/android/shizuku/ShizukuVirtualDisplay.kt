@@ -9,11 +9,7 @@ import android.hardware.display.VirtualDisplay
 import android.media.ImageReader
 import android.util.Log
 import androidx.core.graphics.createBitmap
-import androidx.core.graphics.scale
-import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
-import kotlin.math.max
-import kotlin.math.roundToInt
 
 /**
  * Manages an app-owned Android [VirtualDisplay] backed by an [ImageReader] surface
@@ -57,7 +53,8 @@ class ShizukuVirtualDisplay(
         return try {
             reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, MAX_IMAGES)
             val flags = DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC or
-                DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY or
+                DESTROY_CONTENT_ON_REMOVAL
             val created = displayManager.createVirtualDisplay(
                 DISPLAY_NAME,
                 width,
@@ -89,12 +86,12 @@ class ShizukuVirtualDisplay(
      * When the virtual display is static and `acquireLatestImage()` returns null, returns the cached
      * [lastCapturedJpeg] from the last rendered frame (or null if no frame has ever been rendered).
      */
-    fun captureJpeg(quality: Int = 75, maxEdge: Int = 1080): ByteArray? = synchronized(lock) {
+    fun captureJpeg(displayId: Int): ByteArray? = synchronized(lock) {
+        if (currentDisplayId() != displayId) return null
         val reader = imageReader ?: return null
         val image = runCatching { reader.acquireLatestImage() }.getOrNull()
             ?: return lastCapturedJpeg?.copyOf()
         var frameBitmap: Bitmap? = null
-        var scaledBitmap: Bitmap? = null
         try {
             val plane = image.planes.firstOrNull() ?: return lastCapturedJpeg?.copyOf()
             val buffer = plane.buffer ?: return lastCapturedJpeg?.copyOf()
@@ -107,6 +104,7 @@ class ShizukuVirtualDisplay(
                 return lastCapturedJpeg?.copyOf()
             }
 
+            if (buffer.limit() < (height - 1) * rowStride + rowBytes) return lastCapturedJpeg?.copyOf()
             val tightSize = rowBytes * height
             val rowPadding = rowStride - rowBytes
             val bitmap = createBitmap(width, height).also { frameBitmap = it }
@@ -114,30 +112,15 @@ class ShizukuVirtualDisplay(
                 bitmap.copyPixelsFromBuffer(buffer)
             } else {
                 val tight = ByteArray(tightSize)
-                val limit = buffer.limit()
                 for (row in 0 until height) {
-                    val srcOffset = row * rowStride
-                    if (srcOffset >= limit) break
-                    val available = (limit - srcOffset).coerceAtMost(rowBytes)
-                    buffer.position(srcOffset)
-                    buffer.get(tight, row * rowBytes, available)
+                    buffer.position(row * rowStride)
+                    buffer.get(tight, row * rowBytes, rowBytes)
                 }
                 bitmap.copyPixelsFromBuffer(ByteBuffer.wrap(tight))
             }
 
-            val edge = max(bitmap.width, bitmap.height)
-            val target = if (edge > maxEdge) {
-                val ratio = maxEdge.toFloat() / edge.toFloat()
-                val targetW = (bitmap.width * ratio).roundToInt().coerceAtLeast(1)
-                val targetH = (bitmap.height * ratio).roundToInt().coerceAtLeast(1)
-                bitmap.scale(targetW, targetH).also { scaledBitmap = it }
-            } else {
-                bitmap
-            }
-
-            val out = ByteArrayOutputStream(96 * 1024)
-            target.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(30, 95), out)
-            val encoded = out.toByteArray().takeIf { it.isNotEmpty() }
+            // Match the input surface's pixel dimensions so a coordinate from a screenshot is directly usable.
+            val encoded = ShizukuDeviceHelper.compressBoundedJpeg(bitmap)
             if (encoded != null) {
                 lastCapturedJpeg = encoded
                 encoded.copyOf()
@@ -149,8 +132,15 @@ class ShizukuVirtualDisplay(
             lastCapturedJpeg?.copyOf()
         } finally {
             runCatching { image.close() }
-            scaledBitmap?.takeIf { it !== frameBitmap }?.let { runCatching { it.recycle() } }
             frameBitmap?.let { runCatching { it.recycle() } }
+        }
+    }
+
+    /** Drop the previous app's image before asking Android to launch onto an existing display. */
+    fun discardFrame(displayId: Int) = synchronized(lock) {
+        if (currentDisplayId() == displayId) {
+            lastCapturedJpeg = null
+            runCatching { imageReader?.acquireLatestImage()?.close() }
         }
     }
 
@@ -181,5 +171,7 @@ class ShizukuVirtualDisplay(
         const val DEFAULT_HEIGHT = 1280
         const val DEFAULT_DPI = 320
         private const val MAX_IMAGES = 2
+        // AOSP DisplayManager flag used by public displays to finish tasks when the display is released.
+        private const val DESTROY_CONTENT_ON_REMOVAL = 1 shl 8
     }
 }

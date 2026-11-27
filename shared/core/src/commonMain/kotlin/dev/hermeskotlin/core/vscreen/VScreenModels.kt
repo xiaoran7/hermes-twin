@@ -19,7 +19,7 @@ enum class VScreenBackendMode {
 /** Target display strategy when running in [VScreenBackendMode.NATIVE_SHIZUKU] mode. */
 @Serializable
 enum class ShizukuDisplayMode {
-    /** Experimental background Android VirtualDisplay (visual-only on most OEMs; falls back to main screen). */
+    /** Experimental Android VirtualDisplay with visual observations and display-scoped input. */
     VIRTUAL_DISPLAY,
     /** Operate directly on the device's main screen (display 0; recommended default across Android 11–16). */
     MAIN_SCREEN,

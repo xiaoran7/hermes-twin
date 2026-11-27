@@ -13,7 +13,10 @@ import dev.hermeskotlin.core.chat.InputRequest
 import dev.hermeskotlin.core.chat.SessionWatcher
 import dev.hermeskotlin.core.inbox.InboxStore
 import dev.hermeskotlin.core.inbox.markNoticeRead
+import dev.hermeskotlin.core.phone.PhoneTool
 import dev.hermeskotlin.core.push.PushSetup
+import dev.hermeskotlin.core.settings.SettingsStore
+import dev.hermeskotlin.core.vscreen.VScreenController
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
@@ -32,6 +35,8 @@ class NotificationActionReceiver : BroadcastReceiver(), KoinComponent {
     private val watcher: SessionWatcher by inject()
     private val answers: RequestAnswers by inject()
     private val inbox: InboxStore by inject()
+    private val screenControl: VScreenController by inject()
+    private val settings: SettingsStore by inject()
 
     override fun onReceive(context: Context, intent: Intent) {
         val pending = goAsync()
@@ -51,6 +56,15 @@ class NotificationActionReceiver : BroadcastReceiver(), KoinComponent {
             ACTION_DISCONNECT -> {
                 // Notifications anywhere is what keeps the quiet notification up between turns.
                 withTimeoutOrNull(RECEIVER_BUDGET_MS) { push.disable() }
+            }
+            ACTION_STOP_SCREEN_CONTROL -> {
+                val stopping = screenControl.disarmAndStopAsync()
+                withTimeoutOrNull(RECEIVER_BUDGET_MS) {
+                    settings.update { prefs ->
+                        prefs.copy(phoneToolsOn = prefs.phoneToolsOn.filterNot { it == PhoneTool.VScreenRun.id })
+                    }
+                    stopping.join()
+                }
             }
             ACTION_APPROVE -> {
                 val choice = ApprovalChoice.fromWire(intent.getStringExtra(EXTRA_CHOICE).orEmpty()) ?: return
@@ -130,6 +144,7 @@ class NotificationActionReceiver : BroadcastReceiver(), KoinComponent {
         const val ACTION_CLARIFY = "dev.hermeskotlin.action.CLARIFY"
         const val ACTION_REPLY = "dev.hermeskotlin.action.REPLY"
         const val ACTION_DISCONNECT = "dev.hermeskotlin.action.DISCONNECT"
+        const val ACTION_STOP_SCREEN_CONTROL = "dev.hermeskotlin.action.STOP_SCREEN_CONTROL"
         const val ACTION_BOT_REPLY = "dev.hermeskotlin.action.BOT_REPLY"
         const val ACTION_BOT_CLEARED = "dev.hermeskotlin.action.BOT_CLEARED"
         const val ACTION_ROOM_CLEARED = "dev.hermeskotlin.action.ROOM_CLEARED"
