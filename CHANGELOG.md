@@ -2,7 +2,7 @@
 
 All notable changes to **Hermes Twin** are documented in this file.
 
-## [Unreleased]
+## [0.1.8] - 2026-11-27
 
 ### Added
 - Add a Deepgram prerecorded STT adapter for the Hermes gateway's command-provider interface. It reads credentials from a separate key file and preserves silent recording segments as empty transcripts.
