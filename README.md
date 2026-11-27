@@ -43,6 +43,8 @@ Hermes Twin 将云端 [NousResearch/hermes-agent](https://github.com/NousResearc
 
 Android 10+ 可在“后台控屏 → 主屏录音”中选择播放器。系统授权后，等界面显示正在录音，再打开所选 App 播放整段内容。从 Hermes Twin 或通知栏停止，保存到本机后可播放、导出 WAV 或发起转写。采集按应用 UID 过滤，录音独立于网关连接。若系统撤销授权，已写入的录音以中断状态保存。播放器屏蔽采集时可能只录到静音。
 
+“用 Hermes 转写”使用当前 Hermes 配置的 STT。若使用 Deepgram，可将 `deploy/deepgram-stt.py` 配置为 `stt.providers.deepgram` 的命令后端，命令格式为 `python3 /path/to/deepgram-stt.py --key-file /path/to/private-key {input_path}`。密钥文件留在服务器并仅供 Hermes 服务账户读取。
+
 ```powershell
 # 1. 代码行数红线检查
 python scripts/check-line-limits.py
