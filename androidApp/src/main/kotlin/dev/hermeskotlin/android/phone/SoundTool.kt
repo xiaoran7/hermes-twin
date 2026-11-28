@@ -6,6 +6,7 @@ import android.media.AudioManager
 import android.os.Build
 import android.service.notification.Condition
 import dev.hermeskotlin.android.R
+import dev.hermeskotlin.android.audio.NowPlayingReader
 import dev.hermeskotlin.core.phone.PhoneToolException
 import kotlinx.coroutines.delay
 import kotlinx.serialization.json.JsonObject
@@ -22,8 +23,9 @@ internal class SoundTool(private val context: Context, private val confirmations
 
     suspend fun run(args: JsonObject): JsonObject = when (args.string("action")) {
         "get", null -> state()
+        "now_playing" -> NowPlayingReader(context).snapshot().toJson()
         "set" -> set(args)
-        else -> throw PhoneToolException("action must be get or set.")
+        else -> throw PhoneToolException("action must be get, now_playing or set.")
     }
 
     private fun state(): JsonObject = buildJsonObject {
@@ -47,6 +49,9 @@ internal class SoundTool(private val context: Context, private val confirmations
         putJsonObject("volume_percent") {
             for ((name, stream) in STREAMS) put(name, percent(stream))
         }
+        val media = NowPlayingReader(context).snapshot()
+        put("notification_access_granted", media.permissionGranted)
+        media.primary?.let { put("now_playing", it.toJson()) }
     }
 
     private fun percent(stream: Int): Int {

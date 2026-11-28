@@ -120,10 +120,11 @@ TOOLS: Dict[str, tuple] = {
     "phone_sound": (
         _schema(
             "phone_sound",
-            "Read or change the user's phone sound: Do Not Disturb, ringer mode and stream volumes. "
+            "Read or change the user's phone sound and active media session: Do Not Disturb, ringer mode, "
+            "stream volumes, and what app/track is currently playing (title, artist, album, playback state). "
             "Changes require confirmation on the phone.",
             {
-                "action": {"type": "string", "enum": ["get", "set"]},
+                "action": {"type": "string", "enum": ["get", "now_playing", "set"]},
                 "dnd": {"type": "string", "enum": ["off", "priority", "alarms", "silence"]},
                 "ringer": {"type": "string", "enum": ["normal", "vibrate", "silent"]},
                 "stream": {"type": "string", "enum": ["ring", "notification", "media", "alarm"]},

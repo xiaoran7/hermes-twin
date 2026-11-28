@@ -294,4 +294,50 @@ class PlaybackCaptureControllerTest {
             scope.cancel()
         }
     }
+
+    @Test
+    fun analyzeAudioExtractsMusicProfileAndClearsOnDelete() = runBlocking {
+        val store = PlaybackRecordingStore(directory.root)
+        store.begin("com.netease.cloudmusic").apply {
+            val sr = PCM_SAMPLE_RATE
+            val blockSamples = sr / 5
+            val samples = ShortArray(sr * 3) { i ->
+                val t = i.toDouble() / sr
+                val env = if ((t * 2.0) % 1.0 < 0.25) 1.0 else 0.2
+                (kotlin.math.sin(2.0 * kotlin.math.PI * 440.0 * t) * env * 14_000.0).toInt().toShort()
+            }
+            var offset = 0
+            while (offset < samples.size) {
+                val slice = samples.copyOfRange(offset, (offset + blockSamples).coerceAtMost(samples.size))
+                append(slice, slice.size)
+                offset += slice.size
+            }
+            finish(interrupted = false)
+        }
+        val recording = store.list().single()
+        val target = PlaybackGatewayTarget(GatewayUrl.parse("https://hermes.example.com"), "default")
+        val transcriber = object : PlaybackTranscriber {
+            override suspend fun resolveTarget(): PlaybackGatewayTarget = target
+            override suspend fun transcribe(target: PlaybackGatewayTarget, wavBytes: ByteArray): ApiResult<String> =
+                ApiResult.Success("ok")
+        }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val controller = newController(store, scope, transcriber)
+            waitUntil { controller.state.value.phase == CapturePhase.Idle }
+
+            controller.analyzeAudio(recording)
+            waitUntil { controller.analysis.value?.busy == false }
+            val result = controller.analysis.value!!
+            assertFalse(result.failed)
+            assertNotNull(result.profile)
+            assertEquals("A4", result.profile!!.dominantNote)
+
+            controller.deleteRecording(recording)
+            waitUntil { controller.state.value.recordings.isEmpty() }
+            assertNull(controller.analysis.value)
+        } finally {
+            scope.cancel()
+        }
+    }
 }

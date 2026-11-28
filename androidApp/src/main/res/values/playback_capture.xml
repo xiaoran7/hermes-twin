@@ -30,6 +30,13 @@
     <string name="playback_capture_partial_transcript">Completed segments are kept below. You can resume the rest.</string>
     <string name="playback_capture_chat">Open in Hermes chat</string>
     <string name="playback_capture_chat_draft">Help me analyze this transcript from %1$s.\n\n%2$s</string>
+    <string name="playback_capture_now_playing">Now playing: %1$s</string>
+    <string name="playback_capture_use_playing_app">Select playing app</string>
+    <string name="playback_capture_analyze_audio">Analyze music and audio</string>
+    <string name="playback_capture_analyzing_audio">Analyzing audio features…</string>
+    <string name="playback_capture_analyze_failed">Could not extract audio features from this recording.</string>
+    <string name="playback_capture_chat_audio">Ask Hermes about this audio</string>
+    <string name="playback_capture_chat_audio_draft">Help me analyze this audio recording from %1$s (music style, tempo, key, sound character, or vocals).\n\n%2$s</string>
     <string name="playback_capture_delete">Delete recording</string>
     <string name="playback_capture_delete_title">Delete this recording?</string>
     <string name="playback_capture_delete_confirm">Delete</string>

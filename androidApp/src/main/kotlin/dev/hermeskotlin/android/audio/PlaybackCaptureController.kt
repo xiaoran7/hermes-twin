@@ -47,6 +47,13 @@ internal data class TranscriptState(
     val issue: TranscriptIssue? = null,
 )
 
+internal data class AnalysisState(
+    val recordingId: String,
+    val busy: Boolean = true,
+    val profile: AudioAcousticProfile? = null,
+    val failed: Boolean = false,
+)
+
 internal fun interface PlaybackCaptureStarter {
     fun start(id: String, packageName: String, consent: Intent)
 }
@@ -113,10 +120,13 @@ internal class PlaybackCaptureController internal constructor(
     val state = _state.asStateFlow()
     private val _transcript = MutableStateFlow<TranscriptState?>(null)
     val transcript = _transcript.asStateFlow()
+    private val _analysis = MutableStateFlow<AnalysisState?>(null)
+    val analysis = _analysis.asStateFlow()
 
     private val transcriptionLock = Any()
     private var checkpoint: TranscriptCheckpoint? = null
     private var transcriptionJob: Job? = null
+    private var analysisJob: Job? = null
     private var activeRunToken: String? = null
     private var cancelRequestedToken: String? = null
 
@@ -252,6 +262,11 @@ internal class PlaybackCaptureController internal constructor(
                 null
             }
             if (sameTranscript) _transcript.value = null
+            if (_analysis.value?.recordingId == recording.id) {
+                analysisJob?.cancel()
+                analysisJob = null
+                _analysis.value = null
+            }
             job
         }
         jobToCancel?.cancel()
@@ -269,6 +284,35 @@ internal class PlaybackCaptureController internal constructor(
                 }
             }
         }
+    }
+
+    fun analyzeAudio(recording: PlaybackRecording) {
+        if (recording.silent) return
+        val jobToCancel = synchronized(transcriptionLock) {
+            val current = _analysis.value
+            if (current?.recordingId == recording.id && current.busy && analysisJob?.isActive == true) {
+                return
+            }
+            val prevJob = analysisJob
+            _analysis.value = AnalysisState(recordingId = recording.id, busy = true)
+            analysisJob = scope.launch(ioDispatcher) {
+                val profile = runCatching { PlaybackAudioAnalyzer.analyzeWavFile(recording.file) }
+                    .onFailure { logWarn("Playback audio analysis failed", it) }
+                    .getOrNull()
+                synchronized(transcriptionLock) {
+                    if (_analysis.value?.recordingId == recording.id) {
+                        _analysis.value = AnalysisState(
+                            recordingId = recording.id,
+                            busy = false,
+                            profile = profile,
+                            failed = profile == null,
+                        )
+                    }
+                }
+            }
+            prevJob
+        }
+        jobToCancel?.cancel()
     }
 
     fun transcribe(recording: PlaybackRecording, forceRestart: Boolean = false) {

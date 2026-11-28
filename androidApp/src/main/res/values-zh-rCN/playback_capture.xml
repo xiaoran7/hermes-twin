@@ -30,6 +30,13 @@
     <string name="playback_capture_partial_transcript">已保留已完成分段的文字稿，可继续转写剩余部分。</string>
     <string name="playback_capture_chat">带入 Hermes 对话</string>
     <string name="playback_capture_chat_draft">帮我分析这段来自 %1$s 的听力文字稿。\n\n%2$s</string>
+    <string name="playback_capture_now_playing">正在播放：%1$s</string>
+    <string name="playback_capture_use_playing_app">选用正在播放的 App</string>
+    <string name="playback_capture_analyze_audio">分析音乐与声学特征</string>
+    <string name="playback_capture_analyzing_audio">正在提取声学与乐理特征…</string>
+    <string name="playback_capture_analyze_failed">无法从该录音提取声学特征。</string>
+    <string name="playback_capture_chat_audio">带音频特征发给 Hermes 分析</string>
+    <string name="playback_capture_chat_audio_draft">帮我分析这段来自 %1$s 的录音（曲风、速度节奏、调式音高、声音质感或人声内容）。\n\n%2$s</string>
     <string name="playback_capture_delete">删除录音</string>
     <string name="playback_capture_delete_title">确认删除这条录音？</string>
     <string name="playback_capture_delete_confirm">删除</string>

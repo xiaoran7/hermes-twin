@@ -1,14 +1,14 @@
 name: phone-twin
 label: Hermes Phone Twin
-version: 0.8.0
+version: 0.8.1
 manifest_version: 2
 requires_hermes: ">=0.21.5"
 description: >
   Cloud companion plugin for Hermes Phone Twin. Preserves full herald-push/v1 end-to-end encrypted
   ntfy push & Kyllene phone tool compatibility (evolved from Giton22/hermes-herald-push), adds
-  self-hosted ntfy support, 3 slim Shizuku VirtualDisplay tools with recoverable-UI screenshot
-  preservation, VScreen wake event relay, human-confirmed Solum notification triage & schedule
-  proposals, and AgentHub remote session control.
+  active MediaSession now-playing & audio perception, self-hosted ntfy support, 3 slim Shizuku
+  VirtualDisplay tools with recoverable-UI screenshot preservation, VScreen wake event relay,
+  human-confirmed Solum notification triage & schedule proposals, and AgentHub remote session control.
 author: Tanner
 homepage: https://github.com/Giton22/hermes-herald-push
 license: MIT

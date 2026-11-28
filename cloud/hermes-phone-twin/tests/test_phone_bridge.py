@@ -383,3 +383,13 @@ def test_plugin_register_wires_live_capabilities_prompt(tmp_path, monkeypatch):
     assert "100.64.0.10" not in text
     assert "hub.example.com" not in text
     assert len(text.split()) < 120
+
+
+def test_phone_sound_schema_exposes_now_playing_action():
+    import phone_twin
+
+    assert phone_twin.VERSION == "0.8.1"
+    sound_schema, _, _ = phone_schemas.TOOLS["phone_sound"]
+    actions = sound_schema["parameters"]["properties"]["action"]["enum"]
+    assert actions == ["get", "now_playing", "set"]
+    assert "playing" in sound_schema["description"]

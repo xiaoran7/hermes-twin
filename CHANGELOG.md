@@ -2,6 +2,17 @@
 
 All notable changes to **Hermes Twin** are documented in this file.
 
+## [0.1.10] - 2026-11-28
+
+### Added
+- **Active `MediaSession` Now-Playing Reader (`NowPlayingReader` & `phone_sound`)**:
+  - Read active Android `MediaSessionManager` controllers via the authorized `TwinNotificationListener` without screen capture or OCR, exposing live app label, package name, playback state, track title, artist, album, genre, and position/duration.
+  - Extend `phone_sound` (cloud plugin `v0.8.1`) with `action="now_playing"` and include `now_playing` + `notification_access_granted` in `phone_sound(action="get")`.
+  - Surface live `Now playing` status and one-tap **Select playing app** (`选用正在播放的 App`) in the Phone Control audio capture panel.
+- **On-Device Music & Acoustic Perception (`PlaybackAudioAnalyzer`)**:
+  - Add pure-Kotlin deterministic DSP analysis on captured 16-bit PCM WAV files (`PlaybackAudioAnalyzer`) extracting tempo/BPM with pulse regularity, Krumhansl-Schmuckler tonal center, dominant musical note & pitch frequency, 3-band spectral energy balance (`<250 Hz` / `250-2000 Hz` / `>2000 Hz`), spectral centroid, and RMS/peak loudness dynamics.
+  - Integrate **Analyze music and audio** (`分析音乐与声学特征`) and **Ask Hermes about this audio** (`带音频特征发给 Hermes 分析`) into `PlaybackCaptureController` & `PlaybackCapturePanel`, combining acoustic features, active `MediaSession` metadata, and Deepgram vocal/speech transcripts into a structured prompt so text-only LLM routes can analyze music and audio without hallucination.
+
 ## [0.1.9] - 2026-11-28
 
 ### Fixed (Full-Stack Adversarial Review Remediation — 6 P0s, 15 P1s, 6 P2s)

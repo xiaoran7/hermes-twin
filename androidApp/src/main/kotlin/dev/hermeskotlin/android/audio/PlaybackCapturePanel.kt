@@ -66,13 +66,23 @@ internal class PlaybackCapturePanel(
     override fun Content() {
         val state by controller.state.collectAsState()
         val transcript by controller.transcript.collectAsState()
+        val analysis by controller.analysis.collectAsState()
         val context = LocalContext.current
         val scope = rememberCoroutineScope()
         var selectedPackage by rememberSaveable { mutableStateOf<String?>(null) }
         var pendingPackage by rememberSaveable { mutableStateOf<String?>(null) }
+        var nowPlaying by remember { mutableStateOf<ActiveMediaTrack?>(null) }
         val newestId = state.recordings.firstOrNull()?.id
         var selectedRecording by rememberSaveable(newestId) { mutableStateOf(newestId) }
         val recording = state.recordings.firstOrNull { it.id == selectedRecording } ?: state.recordings.firstOrNull()
+
+        LaunchedEffect(state.phase, state.recordings.size, selectedPackage) {
+            if (state.phase == CapturePhase.Idle) {
+                nowPlaying = withContext(Dispatchers.IO) {
+                    NowPlayingReader(context).snapshot().primary
+                }
+            }
+        }
 
         LaunchedEffect(recording?.id, recording?.hasTranscript, state.phase) {
             if (recording != null && state.phase == CapturePhase.Idle) {
@@ -128,6 +138,19 @@ internal class PlaybackCapturePanel(
                 CapturePhase.Loading -> Detail(stringResource(R.string.playback_capture_loading))
                 CapturePhase.Idle -> {
                     Detail(stringResource(R.string.playback_capture_help))
+                    val activeTrack = nowPlaying
+                    if (activeTrack != null) {
+                        Detail(stringResource(R.string.playback_capture_now_playing, activeTrack.displaySummary()))
+                        if (selectedPackage != activeTrack.packageName) {
+                            Button(
+                                text = stringResource(R.string.playback_capture_use_playing_app),
+                                onClick = { selectedPackage = activeTrack.packageName },
+                                variant = ButtonVariant.Ghost,
+                                modifier = Modifier.fillMaxWidth(),
+                                enabled = pendingPackage == null,
+                            )
+                        }
+                    }
                     val label = remember(selectedPackage) { selectedPackage?.let(context::appLabel) }
                     Button(
                         text = label ?: stringResource(R.string.playback_capture_choose),
@@ -224,13 +247,25 @@ internal class PlaybackCapturePanel(
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
-                RecordingActions(recording, transcript?.takeIf { it.recordingId == recording.id }, transcript?.busy == true)
+                RecordingActions(
+                    recording = recording,
+                    transcript = transcript?.takeIf { it.recordingId == recording.id },
+                    analysis = analysis?.takeIf { it.recordingId == recording.id },
+                    matchingNowPlaying = nowPlaying?.takeIf { it.packageName == recording.packageName },
+                    busy = transcript?.busy == true,
+                )
             }
         }
     }
 
     @Composable
-    private fun RecordingActions(recording: PlaybackRecording, transcript: TranscriptState?, busy: Boolean) {
+    private fun RecordingActions(
+        recording: PlaybackRecording,
+        transcript: TranscriptState?,
+        analysis: AnalysisState?,
+        matchingNowPlaying: ActiveMediaTrack?,
+        busy: Boolean,
+    ) {
         val context = LocalContext.current
         val scope = rememberCoroutineScope()
         val currentRecording by rememberUpdatedState(recording)
@@ -352,6 +387,35 @@ internal class PlaybackCapturePanel(
                 }
             }
             Text(text, style = Theme[typography][bodySmall])
+        }
+
+        if (analysis?.busy == true) {
+            Detail(stringResource(R.string.playback_capture_analyzing_audio))
+        } else if (analysis?.profile != null) {
+            val appName = context.appLabel(recording.packageName)
+            Detail(analysis.profile.summaryLine())
+            val audioDraft = stringResource(
+                R.string.playback_capture_chat_audio_draft,
+                appName,
+                analysis.profile.toPromptReport(appName, matchingNowPlaying, transcript?.text),
+            )
+            Button(
+                text = stringResource(R.string.playback_capture_chat_audio),
+                onClick = { chats.newChat(ComposeDraft(text = audioDraft)) },
+                variant = ButtonVariant.Secondary,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        } else {
+            Button(
+                text = stringResource(R.string.playback_capture_analyze_audio),
+                enabled = !recording.silent,
+                onClick = { controller.analyzeAudio(recording) },
+                variant = ButtonVariant.Secondary,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        if (analysis?.failed == true) {
+            Detail(stringResource(R.string.playback_capture_analyze_failed))
         }
 
         Button(
