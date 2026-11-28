@@ -2,6 +2,12 @@
 
 All notable changes to **Hermes Twin** are documented in this file.
 
+## [0.1.11] - 2026-11-28
+
+### Fixed
+- **Long Setup-Silence Window Seeking in `PlaybackAudioAnalyzer`**:
+  - Stream-scan full WAV captures in 64 KB chunks to locate the first active audio region (with 1-second pre-roll) while computing whole-file `activePercent`, so recordings with >90 seconds of initial app-switching setup silence (field-validated on a `04:46` Chaoxing capture with `02:48` setup silence) analyze the actual speech/music window instead of reporting `-90.0 dBFS`.
+
 ## [0.1.10] - 2026-11-28
 
 ### Added

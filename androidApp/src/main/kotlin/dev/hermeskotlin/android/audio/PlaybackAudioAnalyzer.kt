@@ -104,25 +104,83 @@ internal object PlaybackAudioAnalyzer {
     fun analyzeWavFile(file: File, sampleRate: Int = PCM_SAMPLE_RATE): AudioAcousticProfile? {
         val totalPcmBytes = ((file.length() - WAV_HEADER_SIZE).coerceAtLeast(0L) / 2L) * 2L
         if (totalPcmBytes < sampleRate) return null // Need at least 0.5 s of 16-bit PCM.
-        val maxBytes = (sampleRate.toLong() * 2L * MAX_ANALYZE_SECONDS).coerceAtMost(totalPcmBytes).toInt()
-        val raw = ByteArray(maxBytes)
-        RandomAccessFile(file, "r").use { raf ->
+        val windowMaxBytes = (sampleRate.toLong() * 2L * MAX_ANALYZE_SECONDS).coerceAtMost(totalPcmBytes)
+        val hopBytes = ((sampleRate / 50).coerceAtLeast(64)) * 2
+
+        var firstActiveOffset = -1L
+        var totalScannedHops = 0L
+        var totalActiveHops = 0L
+
+        val raw = RandomAccessFile(file, "r").use { raf ->
+            // Scan whole WAV in 64 KB chunks so recordings with long setup silence analyze the real active window.
             raf.seek(WAV_HEADER_SIZE)
-            raf.readFully(raw)
+            val scanBuf = ByteArray(65_536)
+            var scannedBytes = 0L
+            while (scannedBytes < totalPcmBytes) {
+                val toRead = minOf(scanBuf.size.toLong(), totalPcmBytes - scannedBytes).toInt()
+                val n = raf.read(scanBuf, 0, toRead)
+                if (n <= 0) break
+                var pos = 0
+                while (pos + hopBytes <= n) {
+                    var sq = 0.0
+                    var i = 0
+                    while (i < hopBytes) {
+                        val lo = scanBuf[pos + i].toInt() and 0xff
+                        val hi = scanBuf[pos + i + 1].toInt() shl 8
+                        val norm = (lo or hi).toShort() / 32768.0
+                        sq += norm * norm
+                        i += 2
+                    }
+                    totalScannedHops++
+                    val r = sqrt(sq / (hopBytes / 2))
+                    if (r > 0.0025) {
+                        totalActiveHops++
+                        if (firstActiveOffset < 0L) {
+                            firstActiveOffset = scannedBytes + pos
+                        }
+                    }
+                    pos += hopBytes
+                }
+                scannedBytes += n
+            }
+
+            val preRollBytes = (sampleRate.toLong() * 2L) // 1 s pre-roll
+            val startOffset = if (firstActiveOffset > preRollBytes) {
+                ((firstActiveOffset - preRollBytes) / 2L) * 2L
+            } else {
+                0L
+            }
+            val readLen = minOf(windowMaxBytes, totalPcmBytes - startOffset).toInt()
+            val windowBytes = ByteArray(readLen)
+            raf.seek(WAV_HEADER_SIZE + startOffset)
+            raf.readFully(windowBytes)
+            windowBytes
         }
-        val samples = ShortArray(maxBytes / 2)
+
+        val samples = ShortArray(raw.size / 2)
         for (i in samples.indices) {
             val lo = raw[i * 2].toInt() and 0xff
             val hi = raw[i * 2 + 1].toInt() shl 8
             samples[i] = (lo or hi).toShort()
         }
-        return analyzeSamples(samples, sampleRate, totalDurationSeconds = totalPcmBytes.toDouble() / (sampleRate * 2.0))
+        val wholeFileActivePct = if (totalScannedHops > 0L) {
+            ((totalActiveHops * 100.0) / totalScannedHops).roundToInt().coerceIn(0, 100)
+        } else {
+            null
+        }
+        return analyzeSamples(
+            samples = samples,
+            sampleRate = sampleRate,
+            totalDurationSeconds = totalPcmBytes.toDouble() / (sampleRate * 2.0),
+            overrideActivePercent = wholeFileActivePct,
+        )
     }
 
     fun analyzeSamples(
         samples: ShortArray,
         sampleRate: Int = PCM_SAMPLE_RATE,
         totalDurationSeconds: Double = samples.size.toDouble() / sampleRate.toDouble(),
+        overrideActivePercent: Int? = null,
     ): AudioAcousticProfile? {
         if (samples.size < sampleRate / 2 || sampleRate <= 0) return null
 
@@ -166,13 +224,14 @@ internal object PlaybackAudioAnalyzer {
         } else {
             (peakDbfs - rmsDbfs).coerceAtLeast(0.0)
         }
-        val activePercent = ((activeHops * 100.0) / numHops).roundToInt().coerceIn(0, 100)
+        val windowActivePercent = ((activeHops * 100.0) / numHops).roundToInt().coerceIn(0, 100)
+        val activePercent = overrideActivePercent ?: windowActivePercent
 
         val (bpm, regularity) = estimateTempo(hopRms, envelopeHz = sampleRate.toDouble() / hop)
         val spectral = analyzeSpectrumAndPitch(samples, sampleRate, hopRms, hop)
 
         val contentKind = when {
-            activePercent < 5 -> "near_silence"
+            windowActivePercent < 5 -> "near_silence"
             bpm != null && regularity >= 0.32 -> "rhythmic_music"
             spectral.tonality >= 0.55 -> "tonal_melody"
             spectral.midPercent >= 58 && dynamicRangeDb >= 8.0 -> "speech_or_vocals"

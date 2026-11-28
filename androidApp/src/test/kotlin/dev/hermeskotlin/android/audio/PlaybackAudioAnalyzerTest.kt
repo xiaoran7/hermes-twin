@@ -55,4 +55,39 @@ class PlaybackAudioAnalyzerTest {
         assertNull(nonNullProfile.estimatedBpm)
         assertEquals("near_silence", nonNullProfile.contentKind)
     }
+
+    @Test
+    fun analyzeWavFileSkipsLongLeadingSetupSilenceToFindActiveAudioWindow() {
+        val dir = java.nio.file.Files.createTempDirectory("wav-lead-silence").toFile()
+        try {
+            val store = PlaybackRecordingStore(dir)
+            val sr = PCM_SAMPLE_RATE
+            val block = sr / 5
+            store.begin("com.chaoxing.mobile").apply {
+                // 100 seconds of setup silence (> 90s MAX_ANALYZE_SECONDS!) followed by 6 seconds of A4 120 BPM music.
+                val silentBlock = ShortArray(block) { 0 }
+                repeat(100 * 5) { append(silentBlock, silentBlock.size) }
+                for (step in 0 until 6 * 5) {
+                    val activeBlock = ShortArray(block) { j ->
+                        val sampleIdx = step * block + j
+                        val t = sampleIdx.toDouble() / sr
+                        val env = if ((t * 2.0) % 1.0 < 0.25) 1.0 else 0.2
+                        (sin(2.0 * PI * 440.0 * t) * env * 16_000.0).toInt().toShort()
+                    }
+                    append(activeBlock, activeBlock.size)
+                }
+                finish(interrupted = false)
+            }
+            val rec = store.list().single()
+            val profile = PlaybackAudioAnalyzer.analyzeWavFile(rec.file, sr)
+            assertNotNull(profile)
+            val p = profile!!
+            assertTrue("Expected total duration ~106s, got ${p.durationSeconds}", abs(p.durationSeconds - 106.0) < 1.0)
+            assertTrue("Expected active RMS > -25 dBFS, got ${p.rmsDbfs}", p.rmsDbfs > -25.0)
+            assertEquals("A4", p.dominantNote)
+            assertTrue("Expected whole-file activePercent in 4..8%, got ${p.activePercent}", p.activePercent in 4..8)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }
